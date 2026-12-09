@@ -1,0 +1,560 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Accountant or accounting service firm user profile",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "firmName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["accountant", "admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "firmName", "role", "createdAt", "updatedAt"]
+    },
+    "Company": {
+      "title": "Company",
+      "description": "Client company managed by an accounting service provider",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "taxCode": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 14,
+          "pattern": "^[0-9]{10}(-[0-9]{3})?$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 250
+        },
+        "shortName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "taxOffice": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "filingPeriod": {
+          "type": "string",
+          "enum": ["monthly", "quarterly"]
+        },
+        "gdtUsername": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "gdtPasswordCipher": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^(|v1:[A-Za-z0-9_\\-]+:[A-Za-z0-9_\\-]+:[A-Za-z0-9_\\-]+)$"
+        },
+        "providerType": {
+          "type": "string",
+          "enum": ["gdt", "viettel_sinvoice", "misa_meinvoice", "vnpt_invoice", "bkav_ehoadon"]
+        },
+        "connectionStatus": {
+          "type": "string",
+          "enum": ["connected", "token_expired", "not_configured", "error"]
+        },
+        "autoSyncEnabled": {
+          "type": "boolean"
+        },
+        "assignedStaff": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "lastSyncAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "taxCode",
+        "name",
+        "shortName",
+        "address",
+        "taxOffice",
+        "filingPeriod",
+        "gdtUsername",
+        "providerType",
+        "connectionStatus",
+        "autoSyncEnabled",
+        "assignedStaff",
+        "lastSyncAt",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Synced electronic invoice (purchase or sales) belonging to a managed client company",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyTaxCode": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 14,
+          "pattern": "^[0-9]{10}(-[0-9]{3})?$"
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["purchase", "sales"]
+        },
+        "templateCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "serialNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "invoiceNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "issueDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "partnerTaxCode": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "partnerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "partnerAddress": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "partnerTaxStatus": {
+          "type": "string",
+          "enum": ["active", "suspended", "closed_risk", "unchecked"]
+        },
+        "invoiceStatus": {
+          "type": "string",
+          "enum": ["new", "replaced", "adjusted", "cancelled", "being_replaced", "being_adjusted"]
+        },
+        "cqtStatus": {
+          "type": "string",
+          "enum": ["coded", "uncoded", "pos_cash_register", "pending_cqt"]
+        },
+        "cqtCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "paymentMethod": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10
+        },
+        "subtotal": {
+          "type": "number"
+        },
+        "vatAmount": {
+          "type": "number"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "discountAmount": {
+          "type": "number"
+        },
+        "feeAmount": {
+          "type": "number"
+        },
+        "fees": {
+          "type": "array"
+        },
+        "vatRateSummary": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "accountingStatus": {
+          "type": "string",
+          "enum": ["unprocessed", "booked", "flagged", "excluded"]
+        },
+        "riskFlags": {
+          "type": "array"
+        },
+        "items": {
+          "type": "array"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["gdt_sync", "xml_import", "excel_import", "manual"]
+        },
+        "accountingNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "companyId",
+        "companyTaxCode",
+        "companyName",
+        "direction",
+        "templateCode",
+        "serialNumber",
+        "invoiceNumber",
+        "issueDate",
+        "partnerTaxCode",
+        "partnerName",
+        "partnerAddress",
+        "partnerTaxStatus",
+        "invoiceStatus",
+        "cqtStatus",
+        "cqtCode",
+        "paymentMethod",
+        "currency",
+        "subtotal",
+        "vatAmount",
+        "totalAmount",
+        "vatRateSummary",
+        "accountingStatus",
+        "riskFlags",
+        "items",
+        "source",
+        "accountingNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncLog": {
+      "title": "SyncLog",
+      "description": "Audit log of an invoice synchronization or file import session",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "companyTaxCode": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "syncType": {
+          "type": "string",
+          "enum": ["gdt_portal", "xml_import", "excel_import", "batch_all"]
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["purchase", "sales", "both"]
+        },
+        "dateFrom": {
+          "type": "string",
+          "maxLength": 15
+        },
+        "dateTo": {
+          "type": "string",
+          "maxLength": 15
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "partial", "failed"]
+        },
+        "totalFetched": {
+          "type": "number"
+        },
+        "newCount": {
+          "type": "number"
+        },
+        "updatedCount": {
+          "type": "number"
+        },
+        "riskCount": {
+          "type": "number"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "companyId",
+        "companyName",
+        "companyTaxCode",
+        "syncType",
+        "direction",
+        "dateFrom",
+        "dateTo",
+        "status",
+        "totalFetched",
+        "newCount",
+        "updatedCount",
+        "riskCount",
+        "message",
+        "createdAt"
+      ]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server-managed admin role marker document",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        }
+      },
+      "required": ["email"]
+    },
+    "PromoBanner": {
+      "title": "PromoBanner",
+      "description": "Remote-managed promotional banner for accounting partner services (digital signatures, e-invoices, business registration)",
+      "type": "object",
+      "properties": {
+        "serviceCategory": {
+          "type": "string",
+          "enum": [
+            "digital_signature",
+            "e_invoice",
+            "company_formation",
+            "business_change",
+            "suspension_dissolution",
+            "general"
+          ]
+        },
+        "displayMode": {
+          "type": "string",
+          "enum": ["text_strip", "image_banner"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "ctaLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "linkUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^(|https://.+|http://.+|tel:[0-9+.\\-]+)$"
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^(|https://.+|http://.+|/[a-zA-Z0-9_.\\-/]+|asset://[a-zA-Z0-9_\\-]+)$"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "serviceCategory",
+        "displayMode",
+        "title",
+        "subtitle",
+        "ctaLabel",
+        "linkUrl",
+        "imageUrl",
+        "active",
+        "sortOrder",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PromoBannerAsset": {
+      "title": "PromoBannerAsset",
+      "description": "Immutable compressed horizontal banner image asset uploaded by Admin (max 260KB data URI)",
+      "type": "object",
+      "properties": {
+        "dataUrl": {
+          "type": "string",
+          "minLength": 30,
+          "maxLength": 260000
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["dataUrl", "fileName", "width", "height", "sizeBytes", "createdBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private profile documents for accounting users"
+    },
+    "/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/Company" },
+      "description": "Managed client companies owned by an accounting service provider"
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Synced purchase and sales invoices belonging to client companies"
+    },
+    "/syncLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SyncLog" },
+      "description": "Synchronization and import session audit logs"
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Admin role directory"
+    },
+    "/promoBanners/{bannerId}": {
+      "schema": { "$ref": "#/entities/PromoBanner" },
+      "description": "Remote-managed promotional banners for service announcements and links"
+    },
+    "/promoBannerAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/PromoBannerAsset" },
+      "description": "Immutable compressed banner images uploaded by Admin and referenced by promoBanners"
+    }
+  }
+}

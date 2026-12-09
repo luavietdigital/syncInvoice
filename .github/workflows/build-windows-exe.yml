@@ -1,0 +1,40 @@
+name: Build Windows Installer (.exe)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install application dependencies
+        run: npm install
+
+      - name: Build frontend and embedded local server
+        run: |
+          npm run build
+          npm run build:server
+
+      - name: Install Electron packager tools
+        run: npm install --no-save electron@35.1.5 electron-builder@26.0.12
+
+      - name: Package Windows NSIS Installer (.exe)
+        run: npx electron-builder --win nsis --config desktop/electron-builder.yml
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SyncInvoice-Windows-Installer
+          path: release/SyncInvoice-Setup-*.exe
+          if-no-files-found: error

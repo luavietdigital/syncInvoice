@@ -1,0 +1,471 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== PRIMITIVES ====================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'kdcd.viettel.bdh@gmail.com'
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidTaxCode(val) {
+      return val is string && val.size() >= 10 && val.size() <= 14 && val.matches('^[0-9]{10}(-[0-9]{3})?$');
+    }
+
+    function isValidDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidGdtPasswordCipher(val) {
+      return val is string
+        && val.size() <= 512
+        && (val == '' || val.matches('^v1:[A-Za-z0-9_\\-]+:[A-Za-z0-9_\\-]+:[A-Za-z0-9_\\-]+$'));
+    }
+
+    function isValidPromoLinkUrl(val) {
+      return val is string
+        && val.size() <= 500
+        && (val == '' || val.matches('^(https://.+|http://.+|tel:[0-9+.\\-]+)$'));
+    }
+
+    function isValidPromoImageUrl(val) {
+      return val is string
+        && val.size() <= 500
+        && (val == '' || val.matches('^(https://.+|http://.+|/[a-zA-Z0-9_.\\-/]+|asset://[a-zA-Z0-9_\\-]+)$'));
+    }
+
+    function isValidPromoAssetDataUrl(val) {
+      return val is string
+        && val.size() >= 30
+        && val.size() <= 260000
+        && (
+          val[0:22] == 'data:image/png;base64,' ||
+          val[0:23] == 'data:image/jpeg;base64,' ||
+          val[0:23] == 'data:image/webp;base64,'
+        );
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'firmName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'firmName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && (data.uid == request.auth.uid || isAdmin())
+        && isValidString(data.email, 3, 254)
+        && isValidString(data.displayName, 1, 120)
+        && isValidString(data.firmName, 0, 200)
+        && data.role in ['accountant', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCompany(data) {
+      return data.keys().hasAll([
+          'ownerId', 'taxCode', 'name', 'shortName', 'address', 'taxOffice',
+          'filingPeriod', 'gdtUsername', 'providerType', 'connectionStatus',
+          'autoSyncEnabled', 'assignedStaff', 'lastSyncAt', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'taxCode', 'name', 'shortName', 'address', 'taxOffice',
+          'filingPeriod', 'gdtUsername', 'gdtPasswordCipher', 'providerType', 'connectionStatus',
+          'autoSyncEnabled', 'assignedStaff', 'lastSyncAt', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && (data.ownerId == request.auth.uid || isAdmin())
+        && isValidTaxCode(data.taxCode)
+        && isValidString(data.name, 2, 250)
+        && isValidString(data.shortName, 1, 80)
+        && isValidString(data.address, 0, 300)
+        && isValidString(data.taxOffice, 0, 150)
+        && data.filingPeriod in ['monthly', 'quarterly']
+        && isValidString(data.gdtUsername, 0, 60)
+        && (!('gdtPasswordCipher' in data) || isValidGdtPasswordCipher(data.gdtPasswordCipher))
+        && data.providerType in ['gdt', 'viettel_sinvoice', 'misa_meinvoice', 'vnpt_invoice', 'bkav_ehoadon']
+        && data.connectionStatus in ['connected', 'token_expired', 'not_configured', 'error']
+        && data.autoSyncEnabled is bool
+        && isValidString(data.assignedStaff, 0, 100)
+        && isValidString(data.lastSyncAt, 0, 40)
+        && isValidString(data.notes, 0, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRiskFlags(flags) {
+      return flags is list
+        && flags.size() <= 10
+        && (flags.size() == 0 || (flags[0] is string && flags[0].size() <= 40));
+    }
+
+    function isValidInvoiceItems(items) {
+      return items is list
+        && items.size() <= 50
+        && (items.size() == 0 || items[0] is map);
+    }
+
+    function isValidInvoiceFees(fees) {
+      return fees is list
+        && fees.size() <= 20
+        && (fees.size() == 0 || fees[0] is map);
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll([
+          'ownerId', 'companyId', 'companyTaxCode', 'companyName', 'direction',
+          'templateCode', 'serialNumber', 'invoiceNumber', 'issueDate',
+          'partnerTaxCode', 'partnerName', 'partnerAddress', 'partnerTaxStatus',
+          'invoiceStatus', 'cqtStatus', 'cqtCode', 'paymentMethod', 'currency',
+          'subtotal', 'vatAmount', 'totalAmount', 'vatRateSummary',
+          'accountingStatus', 'riskFlags', 'items', 'source', 'accountingNote',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'companyId', 'companyTaxCode', 'companyName', 'direction',
+          'templateCode', 'serialNumber', 'invoiceNumber', 'issueDate',
+          'partnerTaxCode', 'partnerName', 'partnerAddress', 'partnerTaxStatus',
+          'invoiceStatus', 'cqtStatus', 'cqtCode', 'paymentMethod', 'currency',
+          'subtotal', 'vatAmount', 'totalAmount', 'discountAmount', 'feeAmount', 'fees',
+          'vatRateSummary', 'accountingStatus', 'riskFlags', 'items', 'source',
+          'accountingNote', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && (data.ownerId == request.auth.uid || isAdmin())
+        && isValidId(data.companyId)
+        && isValidTaxCode(data.companyTaxCode)
+        && isValidString(data.companyName, 1, 250)
+        && data.direction in ['purchase', 'sales']
+        && isValidString(data.templateCode, 1, 20)
+        && isValidString(data.serialNumber, 1, 20)
+        && isValidString(data.invoiceNumber, 1, 20)
+        && isValidDateStr(data.issueDate)
+        && isValidString(data.partnerTaxCode, 0, 20)
+        && isValidString(data.partnerName, 1, 250)
+        && isValidString(data.partnerAddress, 0, 300)
+        && data.partnerTaxStatus in ['active', 'suspended', 'closed_risk', 'unchecked']
+        && data.invoiceStatus in ['new', 'replaced', 'adjusted', 'cancelled', 'being_replaced', 'being_adjusted']
+        && data.cqtStatus in ['coded', 'uncoded', 'pos_cash_register', 'pending_cqt']
+        && isValidString(data.cqtCode, 0, 64)
+        && isValidString(data.paymentMethod, 0, 40)
+        && isValidString(data.currency, 1, 10)
+        && data.subtotal is number
+        && data.vatAmount is number
+        && data.totalAmount is number
+        && (!('discountAmount' in data) || data.discountAmount is number)
+        && (!('feeAmount' in data) || data.feeAmount is number)
+        && (!('fees' in data) || isValidInvoiceFees(data.fees))
+        && isValidString(data.vatRateSummary, 0, 30)
+        && data.accountingStatus in ['unprocessed', 'booked', 'flagged', 'excluded']
+        && isValidRiskFlags(data.riskFlags)
+        && isValidInvoiceItems(data.items)
+        && data.source in ['gdt_sync', 'xml_import', 'excel_import', 'manual']
+        && isValidString(data.accountingNote, 0, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyncLog(data) {
+      return data.keys().hasAll([
+          'ownerId', 'companyId', 'companyName', 'companyTaxCode', 'syncType',
+          'direction', 'dateFrom', 'dateTo', 'status', 'totalFetched',
+          'newCount', 'updatedCount', 'riskCount', 'message', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'companyId', 'companyName', 'companyTaxCode', 'syncType',
+          'direction', 'dateFrom', 'dateTo', 'status', 'totalFetched',
+          'newCount', 'updatedCount', 'riskCount', 'message', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && (data.ownerId == request.auth.uid || isAdmin())
+        && isValidId(data.companyId)
+        && isValidString(data.companyName, 1, 250)
+        && isValidString(data.companyTaxCode, 0, 20)
+        && data.syncType in ['gdt_portal', 'xml_import', 'excel_import', 'batch_all']
+        && data.direction in ['purchase', 'sales', 'both']
+        && isValidString(data.dateFrom, 0, 15)
+        && isValidString(data.dateTo, 0, 15)
+        && data.status in ['completed', 'partial', 'failed']
+        && data.totalFetched is number && data.totalFetched >= 0
+        && data.newCount is number && data.newCount >= 0
+        && data.updatedCount is number && data.updatedCount >= 0
+        && data.riskCount is number && data.riskCount >= 0
+        && isValidString(data.message, 0, 400)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPromoBanner(data) {
+      return data.keys().hasAll([
+          'serviceCategory', 'displayMode', 'title', 'subtitle', 'ctaLabel',
+          'linkUrl', 'imageUrl', 'active', 'sortOrder', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'serviceCategory', 'displayMode', 'title', 'subtitle', 'ctaLabel',
+          'linkUrl', 'imageUrl', 'active', 'sortOrder', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.serviceCategory in [
+          'digital_signature',
+          'e_invoice',
+          'company_formation',
+          'business_change',
+          'suspension_dissolution',
+          'general'
+        ]
+        && data.displayMode in ['text_strip', 'image_banner']
+        && isValidString(data.title, 2, 140)
+        && isValidString(data.subtitle, 0, 240)
+        && isValidString(data.ctaLabel, 1, 40)
+        && isValidPromoLinkUrl(data.linkUrl)
+        && isValidPromoImageUrl(data.imageUrl)
+        && data.active is bool
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 999
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPromoBannerAsset(data) {
+      return data.keys().hasAll([
+          'dataUrl', 'fileName', 'width', 'height', 'sizeBytes', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'dataUrl', 'fileName', 'width', 'height', 'sizeBytes', 'createdBy', 'createdAt'
+        ])
+        && isValidPromoAssetDataUrl(data.dataUrl)
+        && isValidString(data.fileName, 1, 140)
+        && data.width is number && data.width >= 1 && data.width <= 2400
+        && data.height is number && data.height >= 1 && data.height <= 600
+        && data.sizeBytes is number && data.sizeBytes >= 1 && data.sizeBytes <= 200000
+        && isValidId(data.createdBy)
+        && data.createdBy == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    // ==================== COLLECTIONS ====================
+
+    // Admins Directory: Read-only self-check, no client writes
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    // User Profiles: Strict PII Isolation
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().role == 'accountant'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'firmName', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Client Companies managed by accounting firm
+    match /companies/{companyId} {
+      allow get: if isVerifiedUser()
+        && isValidId(companyId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(companyId)
+        && isValidCompany(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(companyId)
+        && isValidCompany(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid && (
+              // Action 1: Update company metadata & connection config (including encrypted GDT credential)
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'taxCode', 'name', 'shortName', 'address', 'taxOffice',
+                'filingPeriod', 'gdtUsername', 'gdtPasswordCipher', 'providerType', 'connectionStatus',
+                'autoSyncEnabled', 'assignedStaff', 'notes', 'updatedAt'
+              ]) ||
+              // Action 2: Record latest sync status & timestamp
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'connectionStatus', 'lastSyncAt', 'updatedAt'
+              ]) ||
+              // Action 3: Update or clear saved encrypted GDT credential from Sync Center
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'gdtUsername', 'gdtPasswordCipher', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(companyId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Invoices belonging to a client company (Master Gate verifies parent company ownership)
+    match /invoices/{invoiceId} {
+      allow get: if isVerifiedUser()
+        && isValidId(invoiceId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId))
+        && get(/databases/$(database)/documents/companies/$(incoming().companyId)).data.ownerId == request.auth.uid;
+      allow update: if isVerifiedUser()
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().companyId == existing().companyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid && (
+              // Action 1: Accounting review, booking status, note, and risk re-check (allowed even on cancelled)
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'accountingStatus', 'accountingNote', 'partnerTaxStatus', 'riskFlags', 'updatedAt'
+              ]) ||
+              // Action 2: Re-sync metadata & status update from GDT / XML (blocked if already cancelled)
+              (
+                existing().invoiceStatus != 'cancelled' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'invoiceStatus', 'cqtStatus', 'cqtCode', 'partnerTaxStatus',
+                  'riskFlags', 'subtotal', 'vatAmount', 'totalAmount',
+                  'discountAmount', 'feeAmount', 'fees',
+                  'vatRateSummary', 'items', 'accountingStatus', 'accountingNote', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(invoiceId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Sync Audit Logs (immutable after creation)
+    match /syncLogs/{logId} {
+      allow get: if isVerifiedUser()
+        && isValidId(logId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidSyncLog(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(logId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Remote-managed Promotional Banners (public read for active banners only; Admin-only mutations)
+    match /promoBanners/{bannerId} {
+      allow get: if isValidId(bannerId)
+        && (existing().active == true || isAdmin());
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(bannerId)
+        && isValidPromoBanner(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(bannerId)
+        && isValidPromoBanner(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().updatedBy == request.auth.uid
+        && (
+          // Action 1: Admin edits banner content, link, image, or sort order
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'serviceCategory', 'displayMode', 'title', 'subtitle',
+            'ctaLabel', 'linkUrl', 'imageUrl', 'active', 'sortOrder',
+            'updatedBy', 'updatedAt'
+          ]) ||
+          // Action 2: Quick active toggle
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'active', 'updatedBy', 'updatedAt'
+          ])
+        );
+      allow delete: if isAdmin() && isValidId(bannerId);
+    }
+
+    // Immutable Banner Image Assets (public get by exact assetId; admin-only create/list/delete)
+    match /promoBannerAssets/{assetId} {
+      allow get: if isValidId(assetId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(assetId)
+        && isValidPromoBannerAsset(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(assetId);
+    }
+  }
+}

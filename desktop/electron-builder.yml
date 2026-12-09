@@ -1,0 +1,41 @@
+appId: vn.luaviet.syncinvoice
+productName: SyncInvoice
+copyright: Copyright © 2026 Dịch vụ Lửa Việt
+
+directories:
+  output: release
+
+asar: true
+
+files:
+  - dist/**/*
+  - dist-server/server.cjs
+  - electron/**/*
+  - firebase-applet-config.json
+  - desktop/icon.png
+  - public/favicon.ico
+  - package.json
+  - "!node_modules/**/*"
+  - "!src/**/*"
+  - "!scripts/**/*"
+  - "!release/**/*"
+  - "!.local-data/**/*"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: desktop/icon.png
+  artifactName: SyncInvoice-Setup-${version}.exe
+  requestedExecutionLevel: asInvoker
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SyncInvoice
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true

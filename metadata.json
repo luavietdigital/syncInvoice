@@ -1,0 +1,6 @@
+{
+  "name": "SyncInvoice — Đồng bộ & Quản lý Hóa đơn Đa Doanh nghiệp",
+  "description": "Phần mềm đồng bộ, kiểm tra rủi ro và quản lý hóa đơn điện tử mua vào / bán ra dành cho kế toán dịch vụ quản lý nhiều công ty.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
