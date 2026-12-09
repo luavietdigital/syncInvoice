@@ -34,7 +34,7 @@ if errorlevel 1 goto :error
 
 echo.
 echo [4/4] Tao file cai dat SyncInvoice-Setup.exe...
-call npx electron-builder --win nsis --config desktop/electron-builder.yml
+call npx electron-builder --win nsis --config desktop/electron-builder.yml --publish never
 if errorlevel 1 goto :error
 
 echo.

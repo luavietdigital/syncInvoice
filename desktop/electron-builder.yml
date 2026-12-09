@@ -6,6 +6,7 @@ directories:
   output: release
 
 asar: true
+publish: null
 
 files:
   - dist/**/*
