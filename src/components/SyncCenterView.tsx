@@ -240,6 +240,8 @@ export function SyncCenterView({
       const authHeaders = await getApiAuthHeaders();
       const res = await fetch('/api/gdt/captcha', {
         method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders,
@@ -507,18 +509,24 @@ export function SyncCenterView({
   }
 
   async function handleVerifyManualToken() {
-    if (!gdtToken.trim()) return;
+    const cleanedToken = gdtToken.trim().replace(/^Bearer\s+/i, '').trim();
+    if (!cleanedToken) return;
+    if (cleanedToken !== gdtToken) {
+      setGdtToken(cleanedToken);
+    }
     setGdtBusy(true);
     setGdtNotice(null);
     try {
       const authHeaders = await getApiAuthHeaders();
       const res = await fetch('/api/gdt/profile', {
         method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders,
         },
-        body: JSON.stringify({ gdtToken: gdtToken.trim() }),
+        body: JSON.stringify({ gdtToken: cleanedToken }),
       });
       const json = await parseApiJson<{
         valid?: boolean;
@@ -537,7 +545,7 @@ export function SyncCenterView({
       if (selectedCompany) {
         onGdtSessionChange?.({
           companyId: selectedCompany.id,
-          token: gdtToken.trim(),
+          token: cleanedToken,
           username: json.username || selectedCompany.taxCode,
           name: json.name,
         });

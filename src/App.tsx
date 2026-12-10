@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
+  BookOpen,
   Building2,
   FileSpreadsheet,
   HardDrive,
@@ -614,7 +615,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 fixed inset-y-0 left-0 z-30">
+      <aside className="hidden lg:block lg:w-56 xl:w-64 shrink-0 fixed inset-y-0 left-0 z-30">
         {sidebarContent}
       </aside>
 
@@ -630,7 +631,7 @@ export default function App() {
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+      <div className="flex-1 lg:pl-56 xl:pl-64 flex flex-col min-w-0">
         {/* Top Bar Contract: Breadcrumb on Left, 1-2 Actions on Right */}
         <header className="sticky top-0 z-20 h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
@@ -668,6 +669,15 @@ export default function App() {
                 Dữ liệu trên máy
               </button>
             )}
+            <a
+              href="/Huong_Dan_Su_Dung_SyncInvoice.docx"
+              download="Huong_Dan_Su_Dung_SyncInvoice.docx"
+              title="Tải tài liệu Hướng dẫn sử dụng (.docx)"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 hover:text-[#0F766E] bg-white hover:bg-teal-50/60 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Hướng dẫn (.docx)</span>
+            </a>
             <button
               type="button"
               onClick={() => {
@@ -691,7 +701,7 @@ export default function App() {
         </header>
 
         {/* Main Viewport */}
-        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-4 xl:p-6 max-w-[1440px] w-full mx-auto">
           {firestoreError && (
             <div className="mb-5 px-4 py-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between gap-4">
               <span className="break-all">Lỗi đồng bộ dữ liệu: {firestoreError}</span>

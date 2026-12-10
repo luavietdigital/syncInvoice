@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import dns from 'dns';
 import express from 'express';
 import fs from 'fs';
 import type http from 'http';
@@ -9,6 +10,11 @@ import dotenv from 'dotenv';
 import { LocalDatabase } from './localDb.ts';
 
 dotenv.config();
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {
+  // Ignore if unsupported by runtime
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,6 +32,7 @@ export interface StartServerOptions {
   localToken?: string;
   dataDir?: string;
   staticDir?: string;
+  fetchImpl?: typeof fetch;
 }
 
 interface FirebaseAppletConfig {
@@ -68,6 +75,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
   port: number;
   dataDir?: string;
 }> {
+  const upstreamFetch: typeof fetch = options.fetchImpl ?? globalThis.fetch;
   const isDesktopMode =
     options.desktopMode ?? process.env.SYNCINVOICE_DESKTOP_MODE === '1';
   const port = options.port ?? (isDesktopMode ? 0 : Number(process.env.PORT) || 3000);
@@ -215,6 +223,29 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, mode: isDesktopMode ? 'desktop_local' : 'web_cloud' });
+  });
+
+  app.get('/Huong_Dan_Su_Dung_SyncInvoice.docx', (_req, res) => {
+    const manualCandidates = [
+      path.resolve(__dirname, 'public', 'Huong_Dan_Su_Dung_SyncInvoice.docx'),
+      path.resolve(__dirname, 'dist', 'Huong_Dan_Su_Dung_SyncInvoice.docx'),
+      path.resolve(__dirname, '..', 'dist', 'Huong_Dan_Su_Dung_SyncInvoice.docx'),
+      path.resolve(__dirname, '..', 'public', 'Huong_Dan_Su_Dung_SyncInvoice.docx'),
+    ];
+    const foundPath = manualCandidates.find((p) => fs.existsSync(p));
+    if (!foundPath) {
+      res.status(404).json({ error: 'Không tìm thấy tệp tài liệu hướng dẫn.' });
+      return;
+    }
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="Huong_Dan_Su_Dung_SyncInvoice.docx"'
+    );
+    res.sendFile(foundPath);
   });
 
   // ==================== DESKTOP 100% LOCAL STORAGE ROUTES ====================
@@ -430,7 +461,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
     try {
       // Strictly hardcoded allowlisted host and sanitized path segment
       const upstreamUrl = `https://api.vietqr.io/v2/business/${encodeURIComponent(rawTaxCode)}`;
-      const upstream = await fetch(upstreamUrl, {
+      const upstream = await upstreamFetch(upstreamUrl, {
         method: 'GET',
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(8000),
@@ -477,6 +508,21 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
     }
   });
 
+  function normalizeGdtToken(raw: unknown): string {
+    if (typeof raw !== 'string') return '';
+    return raw.trim().replace(/^Bearer\s+/i, '').trim();
+  }
+
+  function extractSafeNetErrorCode(err: unknown): string {
+    if (!err || typeof err !== 'object') return '';
+    const e = err as { code?: unknown; name?: unknown; cause?: { code?: unknown } };
+    const code =
+      (typeof e.cause?.code === 'string' && e.cause.code) ||
+      (typeof e.code === 'string' && e.code) ||
+      (typeof e.name === 'string' && e.name !== 'Error' ? e.name : '');
+    return code.replace(/[^A-Za-z0-9_:-]/g, '').slice(0, 40);
+  }
+
   const GDT_BASE = 'https://hoadondientu.gdt.gov.vn/api';
   function buildGdtHeaders(
     endPoint: string = '/',
@@ -487,7 +533,6 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
       Accept: 'application/json, text/plain, */*',
       'Accept-Language': 'vi',
       'request-id': crypto.randomUUID(),
-      Action: '',
       'End-Point': endPoint,
       Origin: 'https://hoadondientu.gdt.gov.vn',
       Referer: 'https://hoadondientu.gdt.gov.vn/',
@@ -570,7 +615,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
 
       const statePart: string = state ? `&state=${encodeURIComponent(state)}` : '';
       const url: string = `${baseEndpoint}?sort=tdlap:desc&size=50${statePart}&search=${encodeURIComponent(searchQuery)}`;
-      const upstream: globalThis.Response = await fetch(url, {
+      const upstream: globalThis.Response = await upstreamFetch(url, {
         method: 'GET',
         headers: buildGdtHeaders('/tra-cuu/tra-cuu-hoa-don', gdtToken),
         signal: AbortSignal.timeout(pageTimeoutMs),
@@ -630,10 +675,10 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
   // Strictly allowlisted GDT Portal Captcha proxy (port 443 /api/captcha)
   app.post('/api/gdt/captcha', requireFirebaseAuth, async (_req, res) => {
     try {
-      const upstream = await fetch(`${GDT_BASE}/captcha`, {
+      const upstream = await upstreamFetch(`${GDT_BASE}/captcha`, {
         method: 'GET',
         headers: buildGdtHeaders('/'),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(15000),
       });
 
       if (!upstream.ok) {
@@ -659,11 +704,13 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
         key: data.key,
         svgContent: data.content,
       });
-    } catch {
+    } catch (err) {
+      const code = extractSafeNetErrorCode(err);
       res.status(503).json({
         reachable: false,
-        error:
-          'Không kết nối được tới hoadondientu.gdt.gov.vn/api/captcha lúc này. Hãy thử tải lại Captcha hoặc nhập file XML / ZIP / Excel.',
+        error: `Không kết nối được tới hoadondientu.gdt.gov.vn/api/captcha lúc này${
+          code ? ` (${code})` : ''
+        }. Hãy thử tải lại Captcha, dùng Bearer Token thủ công hoặc nhập file XML / ZIP / Excel.`,
       });
     }
   });
@@ -725,11 +772,11 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
     }
 
     try {
-      const upstream = await fetch(`${GDT_BASE}/security-taxpayer/authenticate`, {
+      const upstream = await upstreamFetch(`${GDT_BASE}/security-taxpayer/authenticate`, {
         method: 'POST',
         headers: buildGdtHeaders('/', undefined, true),
         body: JSON.stringify({ username, password: resolvedPassword, ckey, cvalue }),
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(15000),
       });
 
       const json = (await upstream.json().catch(() => ({}))) as {
@@ -748,10 +795,10 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
       // Immediately fetch taxpayer profile to confirm active session
       let profile: { username?: string; name?: string } | null = null;
       try {
-        const profRes = await fetch(`${GDT_BASE}/security-taxpayer/profile`, {
+        const profRes = await upstreamFetch(`${GDT_BASE}/security-taxpayer/profile`, {
           method: 'GET',
           headers: buildGdtHeaders('/', json.token),
-          signal: AbortSignal.timeout(6000),
+          signal: AbortSignal.timeout(8000),
         });
         if (profRes.ok) {
           const profJson = (await profRes.json().catch(() => ({}))) as {
@@ -765,25 +812,26 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
       }
 
       res.json({ token: json.token, profile });
-    } catch {
+    } catch (err) {
+      const code = extractSafeNetErrorCode(err);
       res.status(503).json({
-        error: 'Không thể kết nối Cổng Tổng cục Thuế lúc này. Vui lòng thử lại.',
+        error: `Không thể kết nối Cổng Tổng cục Thuế lúc này${code ? ` (${code})` : ''}. Vui lòng thử lại.`,
       });
     }
   });
 
   // Strictly allowlisted GDT Token verification via official profile endpoint
   app.post('/api/gdt/profile', requireFirebaseAuth, async (req, res) => {
-    const gdtToken = typeof req.body?.gdtToken === 'string' ? req.body.gdtToken.trim() : '';
+    const gdtToken = normalizeGdtToken(req.body?.gdtToken);
     if (!gdtToken || gdtToken.length > 4096) {
       res.status(400).json({ error: 'Token không hợp lệ.' });
       return;
     }
     try {
-      const upstream = await fetch(`${GDT_BASE}/security-taxpayer/profile`, {
+      const upstream = await upstreamFetch(`${GDT_BASE}/security-taxpayer/profile`, {
         method: 'GET',
         headers: buildGdtHeaders('/', gdtToken),
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(10000),
       });
       if (upstream.status === 401) {
         res.status(401).json({ error: 'Token GDT đã hết hạn hoặc không hợp lệ.' });
@@ -824,7 +872,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
 
   // Strictly allowlisted GDT Portal Invoice Query proxy (supports regular + SCO POS invoices, >30-day windows, and server-side deduplication)
   app.post('/api/gdt/query-invoices', requireFirebaseAuth, async (req, res) => {
-    const gdtToken = typeof req.body?.gdtToken === 'string' ? req.body.gdtToken.trim() : '';
+    const gdtToken = normalizeGdtToken(req.body?.gdtToken);
     const direction = req.body?.direction === 'sales' ? 'sales' : 'purchase';
     const dateFrom = typeof req.body?.dateFrom === 'string' ? req.body.dateFrom.trim() : '';
     const dateTo = typeof req.body?.dateTo === 'string' ? req.body.dateTo.trim() : '';
@@ -1030,7 +1078,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
             }
             const qs = `nbmst=${encodeURIComponent(nbmst)}&khhdon=${encodeURIComponent(khhdon)}&shdon=${encodeURIComponent(numVal)}&khmshdon=${encodeURIComponent(khmshdon)}`;
             try {
-              const dRes = await fetch(`${base}?${qs}`, {
+              const dRes = await upstreamFetch(`${base}?${qs}`, {
                 method: 'GET',
                 headers: buildGdtHeaders('/tra-cuu/tra-cuu-hoa-don', token),
                 signal: AbortSignal.timeout(5000),
@@ -1160,7 +1208,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
 
   // Strictly allowlisted single-invoice detail lookup from GDT (/query/invoices/detail & /sco-query/invoices/detail)
   app.post('/api/gdt/invoice-detail', requireFirebaseAuth, async (req, res) => {
-    const gdtToken = typeof req.body?.gdtToken === 'string' ? req.body.gdtToken.trim() : '';
+    const gdtToken = normalizeGdtToken(req.body?.gdtToken);
     const nbmst = typeof req.body?.nbmst === 'string' ? req.body.nbmst.trim() : '';
     const khhdon = typeof req.body?.khhdon === 'string' ? req.body.khhdon.trim() : '';
     const shdon = typeof req.body?.shdon === 'string' ? req.body.shdon.trim() : '';
@@ -1187,7 +1235,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
       for (const base of bases) {
         for (const numVal of shdonVariants) {
           const qs = `nbmst=${encodeURIComponent(nbmst)}&khhdon=${encodeURIComponent(khhdon)}&shdon=${encodeURIComponent(numVal)}&khmshdon=${encodeURIComponent(khmshdon)}`;
-          const upstream = await fetch(`${base}?${qs}`, {
+          const upstream = await upstreamFetch(`${base}?${qs}`, {
             method: 'GET',
             headers: buildGdtHeaders('/tra-cuu/tra-cuu-hoa-don', gdtToken),
             signal: AbortSignal.timeout(10000),

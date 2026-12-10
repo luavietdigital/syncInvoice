@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net, screen, shell } = require('electron');
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -43,6 +43,21 @@ function resolveAppIcon() {
   return candidates.find((p) => fs.existsSync(p));
 }
 
+// Use Electron Chromium's native Windows network stack (respects Windows System Certificates,
+// corporate/antivirus CA roots, Windows Proxy/PAC, IPv4/IPv6 Happy Eyeballs, and HTTP/2)
+// with automatic fallback to Node fetch.
+async function desktopUpstreamFetch(url, init) {
+  try {
+    return await net.fetch(url, init);
+  } catch (netErr) {
+    try {
+      return await globalThis.fetch(url, init);
+    } catch {
+      throw netErr;
+    }
+  }
+}
+
 async function bootLocalServer() {
   process.env.SYNCINVOICE_EMBEDDED = '1';
   process.env.SYNCINVOICE_DESKTOP_MODE = '1';
@@ -63,6 +78,7 @@ async function bootLocalServer() {
     localToken,
     dataDir: localDataDir,
     staticDir,
+    fetchImpl: desktopUpstreamFetch,
   });
 
   embeddedServer = started.server;
@@ -70,13 +86,28 @@ async function bootLocalServer() {
   return boundOrigin;
 }
 
+function computeInitialZoomFactor(workW, workH) {
+  if (workW <= 1200 || workH <= 650) return 0.85;
+  if (workW <= 1366 || workH <= 768) return 0.9;
+  return 1.0;
+}
+
 function createMainWindow(appUrl) {
   const iconPath = resolveAppIcon();
+  const primaryWorkArea = screen.getPrimaryDisplay().workAreaSize;
+  const workW = primaryWorkArea.width || 1366;
+  const workH = primaryWorkArea.height || 768;
+
+  const initialWidth = Math.min(1360, workW);
+  const initialHeight = Math.min(860, workH);
+  const shouldMaximize = workW <= 1480 || workH <= 900;
+  const initialZoom = computeInitialZoomFactor(workW, workH);
+
   mainWindow = new BrowserWindow({
-    width: 1360,
-    height: 860,
-    minWidth: 1024,
-    minHeight: 680,
+    width: initialWidth,
+    height: initialHeight,
+    minWidth: Math.min(960, workW),
+    minHeight: Math.min(560, workH),
     title: 'SyncInvoice — Quản lý & Đồng bộ Hóa đơn Đa Doanh nghiệp',
     icon: iconPath,
     autoHideMenuBar: true,
@@ -92,7 +123,36 @@ function createMainWindow(appUrl) {
   });
 
   mainWindow.once('ready-to-show', () => {
-    mainWindow?.show();
+    if (!mainWindow) return;
+    mainWindow.webContents.setZoomFactor(initialZoom);
+    if (shouldMaximize) {
+      mainWindow.maximize();
+    } else {
+      mainWindow.center();
+    }
+    mainWindow.show();
+  });
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (mainWindow && initialZoom !== 1.0) {
+      mainWindow.webContents.setZoomFactor(initialZoom);
+    }
+  });
+
+  // Allow Ctrl + (+ / - / 0) to adjust UI scale comfortably on any laptop/monitor
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (!mainWindow || !(input.control || input.meta) || input.type !== 'keyDown') return;
+    const current = mainWindow.webContents.getZoomFactor();
+    if (input.key === '+' || input.key === '=' || input.code === 'NumpadAdd') {
+      event.preventDefault();
+      mainWindow.webContents.setZoomFactor(Math.min(1.3, Number((current + 0.05).toFixed(2))));
+    } else if (input.key === '-' || input.key === '_' || input.code === 'NumpadSubtract') {
+      event.preventDefault();
+      mainWindow.webContents.setZoomFactor(Math.max(0.7, Number((current - 0.05).toFixed(2))));
+    } else if (input.key === '0' || input.code === 'Numpad0') {
+      event.preventDefault();
+      mainWindow.webContents.setZoomFactor(initialZoom);
+    }
   });
 
   // Open external links (Zalo, service banners, websites) in Windows default browser
