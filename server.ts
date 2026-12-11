@@ -818,7 +818,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
         reachable: false,
         error: `Không kết nối được tới hoadondientu.gdt.gov.vn/api/captcha lúc này${
           code ? ` (${code})` : ''
-        }. Hãy thử tải lại Captcha, dùng Bearer Token thủ công hoặc nhập file XML / ZIP / Excel.`,
+        }. Hãy thử tải lại Captcha hoặc nhập file XML / ZIP / Excel.`,
       });
     }
   });

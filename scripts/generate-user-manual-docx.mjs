@@ -520,54 +520,6 @@ function buildDocumentXml() {
       'Chụp cột bên trái của tab Kết nối Cổng Tổng cục Thuế (thấy rõ ô MST, mật khẩu, hình Captcha và thông báo kết nối thành công màu xanh).'
     ),
 
-    h2('Tùy chọn nâng cao: Hướng dẫn lấy & dán Bearer Token thủ công từ Cổng Thuế'),
-    p(
-      'Trường hợp bạn đã mở sẵn trang hoadondientu.gdt.gov.vn trên trình duyệt hoặc Cổng Thuế tạm khó tải mã Captcha, bạn có thể lấy trực tiếp chuỗi Bearer Token từ trình duyệt để dán vào SyncInvoice theo 5 bước dưới đây (áp dụng giống nhau cho Google Chrome, Microsoft Edge và Cốc Cốc):'
-    ),
-    step(
-      1,
-      'Đăng nhập Cổng Thuế trên trình duyệt: ',
-      'Mở Chrome / Edge / Cốc Cốc, truy cập https://hoadondientu.gdt.gov.vn và đăng nhập bằng MST, mật khẩu, Captcha của doanh nghiệp như bình thường.'
-    ),
-    step(
-      2,
-      'Mở bảng Công cụ kiểm tra (DevTools): ',
-      'Sau khi đăng nhập thành công, nhấn phím F12 trên bàn phím (trên một số laptop cần nhấn tổ hợp Fn + F12, hoặc nhấp chuột phải vào khoảng trống trên trang web → chọn "Kiểm tra" / "Inspect").'
-    ),
-    step(
-      3,
-      'Lấy chuỗi Token bằng 1 trong 2 cách sau:',
-      ''
-    ),
-    bullet(
-      'Cách A — Nhanh nhất qua tab Application (Ứng dụng): ',
-      'Trên thanh công cụ của bảng F12, bấm chọn tab "Application" (hoặc "Ứng dụng"; nếu bị khuất hãy bấm biểu tượng ">>" để hiện thêm). Ở cột bên trái, mở rộng mục "Local storage" → nhấp chọn dòng "https://hoadondientu.gdt.gov.vn". Ở bảng bên phải, tìm dòng có Key là "jwt" (hoặc "token"), nhấp đúp vào chuỗi ký tự dài bắt đầu bằng "eyJ..." ở cột Value rồi nhấn Ctrl + C để sao chép.'
-    ),
-    bullet(
-      'Cách B — Qua tab Network (Mạng) nếu không thấy trong Local Storage: ',
-      'Bấm chọn tab "Network" (Mạng) → chọn bộ lọc "Fetch/XHR" → trên trang web thuế bấm vào mục "Tra cứu hóa đơn". Trong danh sách yêu cầu hiện ra ở bảng F12, nhấp vào một dòng bất kỳ (ví dụ: profile, purchase hoặc sold) → chọn tab "Headers" → kéo xuống phần "Request Headers" → tìm dòng "Authorization: Bearer eyJ..." và sao chép toàn bộ chuỗi đứng sau chữ "Bearer ".'
-    ),
-    step(
-      4,
-      'Dán Token vào phần mềm SyncInvoice: ',
-      'Quay lại SyncInvoice → tại cuối cột 1 (Đăng nhập Cổng Thuế), bấm dòng "Hoặc dán Bearer Token trực tiếp" → nhấp vào ô văn bản và nhấn Ctrl + V để dán chuỗi vừa sao chép (nếu lỡ dán kèm chữ "Bearer " ở đầu, phần mềm cũng sẽ tự động lọc gọn giúp bạn).'
-    ),
-    step(
-      5,
-      'Xác nhận Token: ',
-      'Bấm nút "Kiểm tra Token". Khi màn hình báo xanh "Token hợp lệ — Đã xác thực MST...", bạn chuyển sang Bước 2 (cột bên phải) để chọn kỳ kê khai và chạy đồng bộ như bình thường.'
-    ),
-    calloutBox(
-      'Lưu ý bảo mật Bearer Token',
-      'Chuỗi Bearer Token chỉ có hiệu lực trong phiên đăng nhập hiện tại của Cổng Tổng cục Thuế và chỉ lưu tạm trong bộ nhớ làm việc của SyncInvoice (không chia sẻ chuỗi này cho người khác). Khi Token hết hạn, chỉ cần lấy lại theo các bước trên.',
-      'amber'
-    ),
-    screenshotPlaceholder(
-      '3B',
-      'Minh họa cách nhấn F12 → Application → Local storage → sao chép chuỗi jwt trên hoadondientu.gdt.gov.vn',
-      'Chụp màn hình trình duyệt khi mở F12 tại mục Application > Local storage > https://hoadondientu.gdt.gov.vn và khoanh đỏ dòng jwt.'
-    ),
-
     h2('Bước 2: Chọn Tham số đồng bộ & Kéo hóa đơn về máy (Cột bên phải)'),
     step(
       1,
@@ -587,7 +539,7 @@ function buildDocumentXml() {
     step(
       4,
       'Chạy đồng bộ: ',
-      'Bấm nút "Bắt đầu đồng bộ hóa đơn từ Tổng cục Thuế". Với các kỳ dài (ví dụ: Quý này), hệ thống tự động chia nhỏ thành từng chặng 15 ngày và hiển thị tiến trình ngay trên nút bấm (ví dụ: Đang đồng bộ Mua vào [1/6]...).'
+      'Bấm nút "Bắt đầu đồng bộ hóa đơn từ Tổng cục Thuế". Với các kỳ dài (ví dụ: Quý này), hệ thống tự động chia nhỏ thành từng chặng 30 ngày và hiển thị tiến trình ngay trên nút bấm (ví dụ: Đang đồng bộ Mua vào [1/6]...).'
     ),
     step(
       5,
@@ -759,7 +711,7 @@ function buildDocumentXml() {
         ['Cài đặt báo "Windows protected your PC"', 'Bộ cài nội bộ chưa gắn chứng thư trả phí của Microsoft. Bấm "More info" → "Run anyway" để cài đặt bình thường, hoàn toàn an toàn.'],
         ['Báo "Token GDT đã hết hạn" khi đang đồng bộ', 'Phiên đăng nhập trên Cổng Tổng cục Thuế tự hết hạn sau một khoảng thời gian. Chỉ cần bấm "Đổi mã Captcha" và bấm đăng nhập lại ở cột 1.'],
         ['Đăng nhập Cổng Thuế báo sai mật khẩu hoặc Captcha', 'Kiểm tra lại phím Caps Lock/Unikey khi nhập Captcha (ưu tiên tắt bộ gõ tiếng Việt) và kiểm tra lại mật khẩu tài khoản hoadondientu.gdt.gov.vn.'],
-        ['Đồng bộ kỳ dài (cả Quý) có bị chậm không?', 'Phần mềm tự động chia thành từng chặng 15 ngày và chạy song song. Nếu mạng yếu hoặc Cổng Thuế đang quá tải, hãy thử chọn đồng bộ từng tháng một.'],
+        ['Đồng bộ kỳ dài (cả Quý) có bị chậm không?', 'Phần mềm tự động chia thành từng chặng 30 ngày và điều tiết tốc độ để tránh giới hạn truy vấn của Cổng Thuế. Nếu Cổng Thuế đang quá tải, phần mềm sẽ tự tạm nghỉ vài giây rồi tiếp tục.'],
         ['Gỡ cài đặt hoặc cập nhật bản mới có mất dữ liệu không?', 'Không. Thư mục dữ liệu tại %APPDATA%\\SyncInvoice\\data luôn được giữ nguyên khi gỡ cài đặt hoặc cài đè phiên bản mới.'],
       ],
       [3100, 6260]

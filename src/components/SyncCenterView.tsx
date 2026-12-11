@@ -7,7 +7,6 @@ import {
   EyeOff,
   FileUp,
   History,
-  KeyRound,
   Loader2,
   Lock,
   RefreshCw,
@@ -149,7 +148,6 @@ export function SyncCenterView({
   const [savePasswordOnLogin, setSavePasswordOnLogin] = useState(false);
   const [gdtToken, setGdtToken] = useState('');
   const [gdtProfile, setGdtProfile] = useState<{ username?: string; name?: string } | null>(null);
-  const [showManualToken, setShowManualToken] = useState(false);
   const [gdtBusy, setGdtBusy] = useState(false);
   const [syncProgress, setSyncProgress] = useState<string | null>(null);
   const [gdtNotice, setGdtNotice] = useState<{ type: 'info' | 'success' | 'error'; text: string } | null>(
@@ -537,80 +535,11 @@ export function SyncCenterView({
     }
   }
 
-  async function handleVerifyManualToken() {
-    const cleanedToken = gdtToken.trim().replace(/^Bearer\s+/i, '').trim();
-    if (!cleanedToken) return;
-    if (cleanedToken !== gdtToken) {
-      setGdtToken(cleanedToken);
-    }
-    setGdtBusy(true);
-    setGdtNotice(null);
-    try {
-      const { res, json } = await fetchApiJsonWithWarmupRetry<{
-        valid?: boolean;
-        username?: string;
-        name?: string;
-      }>(
-        async () => {
-          const authHeaders = await getApiAuthHeaders();
-          return fetch('/api/gdt/profile', {
-            method: 'POST',
-            credentials: 'same-origin',
-            cache: 'no-store',
-            headers: {
-              'Content-Type': 'application/json',
-              ...authHeaders,
-            },
-            body: JSON.stringify({ gdtToken: cleanedToken }),
-          });
-        },
-        'Không thể kiểm tra Token GDT',
-        {
-          maxWarmupRetries: 4,
-          onRetry: ({ attempt, maxAttempts }) => {
-            setGdtNotice({
-              type: 'info',
-              text: `Máy chủ đang khởi động lại, đang tự động kiểm tra lại Token (${attempt}/${maxAttempts})...`,
-            });
-          },
-        }
-      );
-      if (!res.ok || !json.valid) {
-        setGdtProfile(null);
-        setGdtNotice({
-          type: 'error',
-          text: json.error || 'Token không hợp lệ hoặc đã hết hạn.',
-        });
-        return;
-      }
-      setGdtProfile({ username: json.username, name: json.name });
-      if (selectedCompany) {
-        onGdtSessionChange?.({
-          companyId: selectedCompany.id,
-          token: cleanedToken,
-          username: json.username || selectedCompany.taxCode,
-          name: json.name,
-        });
-      }
-      setGdtNotice({
-        type: 'success',
-        text: `Token hợp lệ — Đã xác thực MST ${json.username || ''}${json.name ? ` (${json.name})` : ''}.`,
-      });
-    } catch (err) {
-      setGdtNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Không thể kiểm tra Token lúc này.',
-      });
-    } finally {
-      setGdtBusy(false);
-    }
-  }
-
   async function handlePullFromGdt() {
     if (!selectedCompany || !gdtToken.trim()) {
       setGdtNotice({
         type: 'error',
-        text: 'Vui lòng đăng nhập Cổng Tổng cục Thuế (hoặc nhập Token hợp lệ) ở cột bên trái trước.',
+        text: 'Vui lòng đăng nhập Cổng Tổng cục Thuế ở cột bên trái trước.',
       });
       return;
     }
@@ -1324,37 +1253,6 @@ export function SyncCenterView({
                 Đăng nhập &amp; Kết nối Cổng Tổng cục Thuế
               </button>
             </form>
-
-            {/* Optional Bearer Token Paste Toggle */}
-            <div className="pt-3 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setShowManualToken((v) => !v)}
-                className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-800"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                {showManualToken ? 'Ẩn ô nhập Bearer Token thủ công' : 'Hoặc dán Bearer Token trực tiếp'}
-              </button>
-              {showManualToken && (
-                <div className="mt-2.5 space-y-2">
-                  <textarea
-                    rows={3}
-                    value={gdtToken}
-                    onChange={(e) => setGdtToken(e.target.value)}
-                    placeholder="Dán chuỗi JWT Token từ hoadondientu.gdt.gov.vn..."
-                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handleVerifyManualToken()}
-                    disabled={gdtBusy || !gdtToken.trim()}
-                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg disabled:opacity-50"
-                  >
-                    Kiểm tra Token
-                  </button>
-                </div>
-              )}
-            </div>
           </div>
 
           {/* Right: Run Query */}
