@@ -300,8 +300,12 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
     app.delete('/api/local/companies/:id', requireFirebaseAuth, (req, res) => {
       try {
         const id = req.params.id?.trim() || '';
-        localDb.deleteCompany(id);
-        res.json({ ok: true });
+        const deleteSyncedData =
+          req.query.deleteSyncedData === '1' ||
+          req.query.deleteSyncedData === 'true' ||
+          req.body?.deleteSyncedData === true;
+        const result = localDb.deleteCompany(id, deleteSyncedData);
+        res.json({ ok: true, ...result });
       } catch (err) {
         res.status(400).json({
           error: err instanceof Error ? err.message : 'Không thể xóa doanh nghiệp.',
@@ -597,12 +601,85 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
     }
   }
 
+  function sleepMs(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function parseRetryAfterMs(res: globalThis.Response, fallbackMs: number): number {
+    const header = res.headers.get('retry-after');
+    if (header) {
+      const secs = Number(header.trim());
+      if (Number.isFinite(secs) && secs > 0) {
+        return Math.min(8000, Math.max(1000, Math.round(secs * 1000)));
+      }
+    }
+    return fallbackMs;
+  }
+
+  async function fetchGdtWithRetry(
+    url: string,
+    init: Omit<RequestInit, 'signal'>,
+    opts: {
+      timeoutMs: number;
+      deadlineMs?: number;
+      maxRetries?: number;
+    }
+  ): Promise<globalThis.Response> {
+    const maxRetries = opts.maxRetries ?? 2;
+    let lastRes: globalThis.Response | null = null;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const remainingMs = opts.deadlineMs ? opts.deadlineMs - Date.now() : opts.timeoutMs;
+      if (opts.deadlineMs && remainingMs <= 1200) {
+        break;
+      }
+      const effectiveTimeout = opts.deadlineMs
+        ? Math.min(opts.timeoutMs, Math.max(2500, remainingMs))
+        : opts.timeoutMs;
+
+      const res = await upstreamFetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(effectiveTimeout),
+      });
+      lastRes = res;
+
+      const shouldRetry =
+        attempt < maxRetries &&
+        (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504);
+
+      if (!shouldRetry) {
+        return res;
+      }
+
+      // Drain body before retrying so underlying socket can be reused cleanly
+      await res.text().catch(() => '');
+      const baseWait = res.status === 429 ? 1600 * (attempt + 1) : 900 * (attempt + 1);
+      const jitter = Math.floor(Math.random() * 350);
+      const waitMs = parseRetryAfterMs(res, baseWait) + jitter;
+
+      if (opts.deadlineMs && Date.now() + waitMs + 1800 >= opts.deadlineMs) {
+        return res;
+      }
+      await sleepMs(waitMs);
+    }
+
+    if (lastRes) {
+      return lastRes;
+    }
+    throw new Error('GDT request deadline exceeded');
+  }
+
   async function fetchGdtPages(
     baseEndpoint: string,
     searchQuery: string,
     gdtToken: string,
     deadlineMs?: number
-  ): Promise<{ datas: Array<Record<string, unknown>>; unauthorized?: boolean; error?: string }> {
+  ): Promise<{
+    datas: Array<Record<string, unknown>>;
+    unauthorized?: boolean;
+    rateLimited?: boolean;
+    error?: string;
+  }> {
     const collected: Array<Record<string, unknown>> = [];
     let state: string | null = null;
 
@@ -610,19 +687,38 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
       if (deadlineMs && Date.now() >= deadlineMs) {
         break;
       }
+      if (page > 0) {
+        await sleepMs(260);
+      }
       const remainingMs = deadlineMs ? Math.max(3000, deadlineMs - Date.now()) : 12000;
       const pageTimeoutMs = Math.min(10000, remainingMs);
 
       const statePart: string = state ? `&state=${encodeURIComponent(state)}` : '';
       const url: string = `${baseEndpoint}?sort=tdlap:desc&size=50${statePart}&search=${encodeURIComponent(searchQuery)}`;
-      const upstream: globalThis.Response = await upstreamFetch(url, {
-        method: 'GET',
-        headers: buildGdtHeaders('/tra-cuu/tra-cuu-hoa-don', gdtToken),
-        signal: AbortSignal.timeout(pageTimeoutMs),
-      });
+      const upstream: globalThis.Response = await fetchGdtWithRetry(
+        url,
+        {
+          method: 'GET',
+          headers: buildGdtHeaders('/tra-cuu/tra-cuu-hoa-don', gdtToken),
+        },
+        {
+          timeoutMs: pageTimeoutMs,
+          deadlineMs,
+          maxRetries: 2,
+        }
+      );
 
       if (upstream.status === 401) {
         return { datas: collected, unauthorized: true };
+      }
+
+      if (upstream.status === 429) {
+        await upstream.text().catch(() => '');
+        return {
+          datas: collected,
+          rateLimited: true,
+          error: 'Cổng Thuế trả về mã lỗi HTTP 429 (đang giới hạn tốc độ truy vấn).',
+        };
       }
 
       const parsed: {
@@ -675,11 +771,23 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
   // Strictly allowlisted GDT Portal Captcha proxy (port 443 /api/captcha)
   app.post('/api/gdt/captcha', requireFirebaseAuth, async (_req, res) => {
     try {
-      const upstream = await upstreamFetch(`${GDT_BASE}/captcha`, {
-        method: 'GET',
-        headers: buildGdtHeaders('/'),
-        signal: AbortSignal.timeout(15000),
-      });
+      const upstream = await fetchGdtWithRetry(
+        `${GDT_BASE}/captcha`,
+        {
+          method: 'GET',
+          headers: buildGdtHeaders('/'),
+        },
+        { timeoutMs: 12000, maxRetries: 1 }
+      );
+
+      if (upstream.status === 429) {
+        res.status(429).json({
+          reachable: false,
+          retryAfterMs: 4000,
+          error: 'Cổng Tổng cục Thuế đang giới hạn tốc độ tải Captcha (HTTP 429). Vui lòng chờ vài giây rồi thử lại.',
+        });
+        return;
+      }
 
       if (!upstream.ok) {
         res.status(502).json({
@@ -957,101 +1065,111 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
     };
 
     const requestStartedAt = Date.now();
-    const LIST_DEADLINE_MS = requestStartedAt + 14000;
-    const DETAIL_DEADLINE_MS = 20000;
+    const LIST_DEADLINE_MS = requestStartedAt + 18000;
+    const DETAIL_DEADLINE_MS = 23000;
 
     try {
       let firstQueryError: string | undefined;
+      let hitRateLimit = false;
 
-      for (const win of windows) {
+      // Execute GDT list queries sequentially with gentle pacing (250ms) to avoid triggering
+      // hoadondientu.gdt.gov.vn WAF HTTP 429 burst rate limits.
+      const runListQuery = async (
+        kind: 'regular' | 'sco',
+        endpoint: string,
+        queryStr: string,
+        isFirst: boolean
+      ): Promise<'ok' | 'unauthorized' | 'rate_limited'> => {
         if (Date.now() >= LIST_DEADLINE_MS) {
+          return 'ok';
+        }
+        if (!isFirst) {
+          await sleepMs(250);
+        }
+        try {
+          const result = await fetchGdtPages(endpoint, queryStr, gdtToken, LIST_DEADLINE_MS);
+          if (kind === 'regular' && result.unauthorized) {
+            return 'unauthorized';
+          }
+          if (result.rateLimited) {
+            hitRateLimit = true;
+            if (!firstQueryError && result.error) {
+              firstQueryError = result.error;
+            }
+            if (result.datas.length > 0) {
+              addRows(result.datas);
+            }
+            return 'rate_limited';
+          }
+          if (kind === 'regular' && result.error && !firstQueryError) {
+            firstQueryError = result.error;
+          }
+          if (!result.unauthorized) {
+            addRows(result.datas);
+          }
+          return 'ok';
+        } catch {
+          return 'ok';
+        }
+      };
+
+      let queryIndex = 0;
+      for (const win of windows) {
+        if (Date.now() >= LIST_DEADLINE_MS || hitRateLimit) {
           break;
         }
         const dateFilter = `tdlap=ge=${win.from}T00:00:00;tdlap=le=${win.to}T23:59:59`;
 
-        if (direction === 'purchase') {
-          // Run GDT purchase regular (ttxly 5 & 6) and SCO (ttxly 8) in parallel for 3x faster response
-          const tasks: Array<
-            Promise<{
-              kind: 'regular' | 'sco';
-              result: {
-                datas: Array<Record<string, unknown>>;
-                unauthorized?: boolean;
-                error?: string;
-              };
-            }>
-          > = [
-            fetchGdtPages(regularEndpoint, `${dateFilter};ttxly==5`, gdtToken, LIST_DEADLINE_MS)
-              .then((result) => ({ kind: 'regular' as const, result }))
-              .catch(() => ({ kind: 'regular' as const, result: { datas: [] } })),
-            fetchGdtPages(regularEndpoint, `${dateFilter};ttxly==6`, gdtToken, LIST_DEADLINE_MS)
-              .then((result) => ({ kind: 'regular' as const, result }))
-              .catch(() => ({ kind: 'regular' as const, result: { datas: [] } })),
-          ];
-          if (includeSco) {
-            tasks.push(
-              fetchGdtPages(scoEndpoint, `${dateFilter};ttxly==8`, gdtToken, LIST_DEADLINE_MS)
-                .then((result) => ({ kind: 'sco' as const, result }))
-                .catch(() => ({ kind: 'sco' as const, result: { datas: [] } }))
-            );
-          }
+        const windowPlans: Array<{ kind: 'regular' | 'sco'; endpoint: string; queryStr: string }> =
+          direction === 'purchase'
+            ? [
+                { kind: 'regular', endpoint: regularEndpoint, queryStr: `${dateFilter};ttxly==5` },
+                { kind: 'regular', endpoint: regularEndpoint, queryStr: `${dateFilter};ttxly==6` },
+                ...(includeSco
+                  ? [{ kind: 'sco' as const, endpoint: scoEndpoint, queryStr: `${dateFilter};ttxly==8` }]
+                  : []),
+              ]
+            : [
+                { kind: 'regular', endpoint: regularEndpoint, queryStr: dateFilter },
+                ...(includeSco
+                  ? [{ kind: 'sco' as const, endpoint: scoEndpoint, queryStr: dateFilter }]
+                  : []),
+              ];
 
-          const settled = await Promise.all(tasks);
-          for (const item of settled) {
-            if (item.kind === 'regular' && item.result.unauthorized) {
-              res.status(401).json({ error: 'Token GDT đã hết hạn. Vui lòng đăng nhập lại Cổng Thuế.' });
-              return;
-            }
-            if (item.kind === 'regular' && item.result.error && !firstQueryError) {
-              firstQueryError = item.result.error;
-            }
-            if (!item.result.unauthorized) {
-              addRows(item.result.datas);
-            }
+        for (const plan of windowPlans) {
+          const status = await runListQuery(
+            plan.kind,
+            plan.endpoint,
+            plan.queryStr,
+            queryIndex === 0
+          );
+          queryIndex += 1;
+          if (status === 'unauthorized') {
+            res.status(401).json({ error: 'Token GDT đã hết hạn. Vui lòng đăng nhập lại Cổng Thuế.' });
+            return;
           }
-        } else {
-          const tasks: Array<
-            Promise<{
-              kind: 'regular' | 'sco';
-              result: {
-                datas: Array<Record<string, unknown>>;
-                unauthorized?: boolean;
-                error?: string;
-              };
-            }>
-          > = [
-            fetchGdtPages(regularEndpoint, dateFilter, gdtToken, LIST_DEADLINE_MS)
-              .then((result) => ({ kind: 'regular' as const, result }))
-              .catch(() => ({ kind: 'regular' as const, result: { datas: [] } })),
-          ];
-          if (includeSco) {
-            tasks.push(
-              fetchGdtPages(scoEndpoint, dateFilter, gdtToken, LIST_DEADLINE_MS)
-                .then((result) => ({ kind: 'sco' as const, result }))
-                .catch(() => ({ kind: 'sco' as const, result: { datas: [] } }))
-            );
-          }
-
-          const settled = await Promise.all(tasks);
-          for (const item of settled) {
-            if (item.kind === 'regular' && item.result.unauthorized) {
-              res.status(401).json({ error: 'Token GDT đã hết hạn. Vui lòng đăng nhập lại Cổng Thuế.' });
-              return;
-            }
-            if (item.kind === 'regular' && item.result.error && !firstQueryError) {
-              firstQueryError = item.result.error;
-            }
-            if (!item.result.unauthorized) {
-              addRows(item.result.datas);
-            }
+          if (status === 'rate_limited') {
+            break;
           }
         }
+      }
+
+      if (hitRateLimit && totalFound === 0) {
+        res.status(429).json({
+          retryAfterMs: 4500,
+          error:
+            firstQueryError ||
+            'Cổng Thuế trả về mã lỗi HTTP 429 (đang giới hạn tốc độ truy vấn). Hệ thống sẽ tự động tạm nghỉ và thử lại.',
+        });
+        return;
       }
 
       if (firstQueryError && totalFound === 0) {
         res.status(502).json({ error: firstQueryError });
         return;
       }
+
+      let detailRateLimited = hitRateLimit;
 
       const fetchSingleInvoiceDetail = async (
         nbmst: string,
@@ -1073,7 +1191,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
 
         for (const base of bases) {
           for (const numVal of shdonVariants) {
-            if (Date.now() - requestStartedAt > DETAIL_DEADLINE_MS) {
+            if (detailRateLimited || Date.now() - requestStartedAt > DETAIL_DEADLINE_MS) {
               return null;
             }
             const qs = `nbmst=${encodeURIComponent(nbmst)}&khhdon=${encodeURIComponent(khhdon)}&shdon=${encodeURIComponent(numVal)}&khmshdon=${encodeURIComponent(khmshdon)}`;
@@ -1083,6 +1201,11 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
                 headers: buildGdtHeaders('/tra-cuu/tra-cuu-hoa-don', token),
                 signal: AbortSignal.timeout(5000),
               });
+              if (dRes.status === 429) {
+                detailRateLimited = true;
+                await dRes.text().catch(() => '');
+                return null;
+              }
               if (!dRes.ok) continue;
               const detail = (await dRes.json().catch(() => null)) as Record<string, unknown> | null;
               if (detail && typeof detail === 'object' && (detail.shdon || detail.hdhhdvu || detail.thttlphi)) {
@@ -1098,40 +1221,42 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
 
       // Enrich invoices that contain fees, discounts, Hóa đơn bán hàng (mẫu 2 where tgtcthue is null/0),
       // or a subtotal+VAT != total discrepancy by querying GDT's official /detail endpoint
-      // using bounded parallelism and a strict time budget so reverse proxies never time out.
-      const rowsNeedingDetail = newRows
-        .filter((row) => {
-          const sub = Number(row.tgtcthue) || 0;
-          const vat = Number(row.tgtthue) || 0;
-          const fee = Number(row.tgtphi) || 0;
-          const disc = Number(row.ttcktmai) || 0;
-          const tot = Number(row.tgtttbso) || 0;
-          const isSalesReceiptTemplate = String(row.khmshdon ?? '') === '2';
-          const hasNamedFees =
-            Array.isArray(row.thttlphi) &&
-            row.thttlphi.length > 0 &&
-            row.thttlphi.every(
-              (x) =>
-                x &&
-                typeof x === 'object' &&
-                typeof (x as Record<string, unknown>).tlphi === 'string' &&
-                String((x as Record<string, unknown>).tlphi).trim().length > 0
-            );
-          const hasItems = Array.isArray(row.hdhhdvu) && row.hdhhdvu.length > 0;
-          const hasMismatch = tot > 0 && Math.abs(sub + vat - tot) > 10;
-          const missingSubtotal = tot > 0 && sub === 0;
-          return (
-            (hasMismatch || missingSubtotal || isSalesReceiptTemplate || fee > 0 || disc > 0) &&
-            (!hasNamedFees || !hasItems)
-          );
-        })
-        .slice(0, 40);
+      // using low concurrency (max 2) + gentle pacing so GDT WAF does not return HTTP 429.
+      const rowsNeedingDetail = detailRateLimited
+        ? []
+        : newRows
+            .filter((row) => {
+              const sub = Number(row.tgtcthue) || 0;
+              const vat = Number(row.tgtthue) || 0;
+              const fee = Number(row.tgtphi) || 0;
+              const disc = Number(row.ttcktmai) || 0;
+              const tot = Number(row.tgtttbso) || 0;
+              const isSalesReceiptTemplate = String(row.khmshdon ?? '') === '2';
+              const hasNamedFees =
+                Array.isArray(row.thttlphi) &&
+                row.thttlphi.length > 0 &&
+                row.thttlphi.every(
+                  (x) =>
+                    x &&
+                    typeof x === 'object' &&
+                    typeof (x as Record<string, unknown>).tlphi === 'string' &&
+                    String((x as Record<string, unknown>).tlphi).trim().length > 0
+                );
+              const hasItems = Array.isArray(row.hdhhdvu) && row.hdhhdvu.length > 0;
+              const hasMismatch = tot > 0 && Math.abs(sub + vat - tot) > 10;
+              const missingSubtotal = tot > 0 && sub === 0;
+              return (
+                (hasMismatch || missingSubtotal || isSalesReceiptTemplate || fee > 0 || disc > 0) &&
+                (!hasNamedFees || !hasItems)
+              );
+            })
+            .slice(0, 20);
 
       let cursor = 0;
-      const workerCount = Math.min(5, rowsNeedingDetail.length);
+      const workerCount = Math.min(2, rowsNeedingDetail.length);
       const enrichWorker = async () => {
         while (cursor < rowsNeedingDetail.length) {
-          if (Date.now() - requestStartedAt > DETAIL_DEADLINE_MS) {
+          if (detailRateLimited || Date.now() - requestStartedAt > DETAIL_DEADLINE_MS) {
             break;
           }
           const row = rowsNeedingDetail[cursor];
@@ -1141,6 +1266,10 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
           const shdon = String(row.shdon ?? '').trim();
           const khmshdon = String(row.khmshdon ?? '').trim();
           if (!nbmst || !khhdon || !shdon || !khmshdon) continue;
+
+          if (cursor > 1) {
+            await sleepMs(220);
+          }
 
           const preferSco = Number(row.ttxly) === 8;
           const detail = await fetchSingleInvoiceDetail(
@@ -1198,6 +1327,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
         datas: newRows,
         totalFound,
         skippedDuplicates,
+        partialRateLimited: hitRateLimit || detailRateLimited,
       });
     } catch {
       res.status(503).json({

@@ -735,8 +735,9 @@ export default function App() {
             />
           )}
 
-          {activeSection === 'companies' && (
+          {activeSection === 'companies' && uid && (
             <CompaniesView
+              uid={uid}
               companies={companies}
               invoices={invoices}
               loading={dataLoading}
@@ -755,6 +756,14 @@ export default function App() {
               onSyncCompany={(companyId) => {
                 setSelectedCompanyId(companyId);
                 setActiveSection('sync_center');
+              }}
+              onCompanyDeleted={(companyId, deletedSyncedData) => {
+                if (gdtSession?.companyId === companyId) {
+                  setGdtSession(null);
+                }
+                if (deletedSyncedData) {
+                  handleSyncedDataCleared(companyId);
+                }
               }}
               onNotify={notify}
             />

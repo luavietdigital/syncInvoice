@@ -38,7 +38,7 @@ import {
   normalizeGdtPortalInvoices,
   parseUploadedInvoiceFiles,
 } from '../utils/invoiceParser';
-import { parseApiJson } from '../utils/apiResponse';
+import { ApiRequestError, fetchApiJsonWithWarmupRetry, parseApiJson } from '../utils/apiResponse';
 
 function splitIsoDateRangeIntoGdtChunks(
   fromIso: string,
@@ -237,21 +237,34 @@ export function SyncCenterView({
   const fetchGdtCaptcha = useCallback(async () => {
     setCaptchaLoading(true);
     try {
-      const authHeaders = await getApiAuthHeaders();
-      const res = await fetch('/api/gdt/captcha', {
-        method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders,
-        },
-      });
-      const json = await parseApiJson<{
+      const { res, json } = await fetchApiJsonWithWarmupRetry<{
         reachable?: boolean;
         key?: string;
         svgContent?: string;
-      }>(res, 'Không tải được mã Captcha từ Cổng Tổng cục Thuế');
+      }>(
+        async () => {
+          const authHeaders = await getApiAuthHeaders();
+          return fetch('/api/gdt/captcha', {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: {
+              'Content-Type': 'application/json',
+              ...authHeaders,
+            },
+          });
+        },
+        'Không tải được mã Captcha từ Cổng Tổng cục Thuế',
+        {
+          maxWarmupRetries: 4,
+          onRetry: ({ attempt, maxAttempts }) => {
+            setGdtNotice({
+              type: 'info',
+              text: `Máy chủ đang khởi động lại, đang tự động tải Captcha (${attempt}/${maxAttempts})...`,
+            });
+          },
+        }
+      );
       if (!res.ok || !json.reachable || !json.key || !json.svgContent) {
         setGdtNotice({
           type: 'error',
@@ -264,6 +277,7 @@ export function SyncCenterView({
       setCaptchaKey(json.key);
       setCaptchaSvgUrl(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(json.svgContent)}`);
       setCaptchaValue('');
+      setGdtNotice((prev) => (prev?.type === 'info' ? null : prev));
     } catch (err) {
       setGdtNotice({
         type: 'error',
@@ -434,7 +448,6 @@ export function SyncCenterView({
     setGdtBusy(true);
     setGdtNotice(null);
     try {
-      const authHeaders = await getApiAuthHeaders();
       const authPayload = usingSaved
         ? {
             username: trimmedUsername,
@@ -450,18 +463,34 @@ export function SyncCenterView({
             cvalue: captchaValue.trim(),
           };
 
-      const res = await fetch('/api/gdt/authenticate', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders,
-        },
-        body: JSON.stringify(authPayload),
-      });
-      const json = await parseApiJson<{
+      const { res, json } = await fetchApiJsonWithWarmupRetry<{
         token?: string;
         profile?: { username?: string; name?: string } | null;
-      }>(res, 'Đăng nhập Cổng Thuế thất bại');
+      }>(
+        async () => {
+          const authHeaders = await getApiAuthHeaders();
+          return fetch('/api/gdt/authenticate', {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: {
+              'Content-Type': 'application/json',
+              ...authHeaders,
+            },
+            body: JSON.stringify(authPayload),
+          });
+        },
+        'Đăng nhập Cổng Thuế thất bại',
+        {
+          maxWarmupRetries: 4,
+          onRetry: ({ attempt, maxAttempts }) => {
+            setGdtNotice({
+              type: 'info',
+              text: `Máy chủ đang khởi động lại, đang tự động đăng nhập lại (${attempt}/${maxAttempts})...`,
+            });
+          },
+        }
+      );
       if (!res.ok || !json.token) {
         setGdtNotice({
           type: 'error',
@@ -517,22 +546,35 @@ export function SyncCenterView({
     setGdtBusy(true);
     setGdtNotice(null);
     try {
-      const authHeaders = await getApiAuthHeaders();
-      const res = await fetch('/api/gdt/profile', {
-        method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders,
-        },
-        body: JSON.stringify({ gdtToken: cleanedToken }),
-      });
-      const json = await parseApiJson<{
+      const { res, json } = await fetchApiJsonWithWarmupRetry<{
         valid?: boolean;
         username?: string;
         name?: string;
-      }>(res, 'Không thể kiểm tra Token GDT');
+      }>(
+        async () => {
+          const authHeaders = await getApiAuthHeaders();
+          return fetch('/api/gdt/profile', {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: {
+              'Content-Type': 'application/json',
+              ...authHeaders,
+            },
+            body: JSON.stringify({ gdtToken: cleanedToken }),
+          });
+        },
+        'Không thể kiểm tra Token GDT',
+        {
+          maxWarmupRetries: 4,
+          onRetry: ({ attempt, maxAttempts }) => {
+            setGdtNotice({
+              type: 'info',
+              text: `Máy chủ đang khởi động lại, đang tự động kiểm tra lại Token (${attempt}/${maxAttempts})...`,
+            });
+          },
+        }
+      );
       if (!res.ok || !json.valid) {
         setGdtProfile(null);
         setGdtNotice({
@@ -593,7 +635,8 @@ export function SyncCenterView({
         const cqt = normalizeCqtCode(inv.cqtCode);
         if (cqt) existingCqtSet.add(cqt);
       }
-      const dateChunks = splitIsoDateRangeIntoGdtChunks(dateFrom, dateTo, 15);
+      // GDT natively supports up to 30 days per query; 30-day chunks halve request count and prevent HTTP 429
+      const dateChunks = splitIsoDateRangeIntoGdtChunks(dateFrom, dateTo, 30);
       if (dateChunks.length === 0) {
         throw new Error('Khoảng thời gian Từ ngày – Đến ngày không hợp lệ.');
       }
@@ -602,6 +645,7 @@ export function SyncCenterView({
       let skippedOnServer = 0;
       const totalSteps = directionsToRun.length * dateChunks.length;
       let currentStep = 0;
+      let prevChunkRateLimited = false;
 
       const shiftIsoDate = (iso: string, deltaDays: number): string => {
         const parts = iso.split('-').map(Number);
@@ -613,12 +657,16 @@ export function SyncCenterView({
       for (const dir of directionsToRun) {
         const dirLabel = dir === 'purchase' ? 'Mua vào' : 'Bán ra';
         for (const chunk of dateChunks) {
+          if (currentStep > 0) {
+            // Gentle pacing between chunks to stay safely below GDT's HTTP 429 burst limit
+            await new Promise((r) => setTimeout(r, prevChunkRateLimited ? 1800 : 750));
+          }
           currentStep += 1;
-          setSyncProgress(
+          const baseStepLabel =
             totalSteps > 1
               ? `Đang đồng bộ ${dirLabel} (${chunk.from} – ${chunk.to}) [${currentStep}/${totalSteps}]...`
-              : `Đang đồng bộ ${dirLabel} (${chunk.from} – ${chunk.to})...`
-          );
+              : `Đang đồng bộ ${dirLabel} (${chunk.from} – ${chunk.to})...`;
+          setSyncProgress(baseStepLabel);
 
           // Send only existing keys near this chunk's date window to keep POST payload small & fast
           const windowMinIso = shiftIsoDate(chunk.fromIso, -3);
@@ -638,11 +686,17 @@ export function SyncCenterView({
             datas?: Array<Record<string, unknown>>;
             totalFound?: number;
             skippedDuplicates?: number;
+            partialRateLimited?: boolean;
             error?: string;
+            retryAfterMs?: number;
           } | null = null;
           let lastChunkErr: Error | null = null;
 
-          for (let attempt = 0; attempt < 2; attempt += 1) {
+          let warmupRetries = 0;
+          let rateLimitRetries = 0;
+          let timeoutRetries = 0;
+
+          for (let attempt = 0; attempt < 9; attempt += 1) {
             try {
               const freshAuthHeaders = await getApiAuthHeaders();
               const res = await fetch('/api/gdt/query-invoices', {
@@ -668,11 +722,33 @@ export function SyncCenterView({
                 datas?: Array<Record<string, unknown>>;
                 totalFound?: number;
                 skippedDuplicates?: number;
+                partialRateLimited?: boolean;
               }>(res, `Không thể truy vấn hóa đơn ${dirLabel}`);
               if (!res.ok) {
-                throw new Error(parsed.error || `Không thể truy vấn hóa đơn ${dirLabel}.`);
+                const isRateLimited =
+                  res.status === 429 ||
+                  Boolean(parsed.error && parsed.error.includes('HTTP 429'));
+                if (isRateLimited) {
+                  throw new ApiRequestError(
+                    parsed.error ||
+                      'Cổng Tổng cục Thuế đang giới hạn tốc độ truy vấn (HTTP 429).',
+                    429,
+                    'rate_limit',
+                    typeof parsed.retryAfterMs === 'number' ? parsed.retryAfterMs : 4500
+                  );
+                }
+                const errKind =
+                  res.status === 502 || res.status === 503 || res.status === 504
+                    ? 'timeout'
+                    : 'http';
+                throw new ApiRequestError(
+                  parsed.error || `Không thể truy vấn hóa đơn ${dirLabel}.`,
+                  res.status,
+                  errKind
+                );
               }
               json = parsed;
+              prevChunkRateLimited = Boolean(parsed.partialRateLimited);
               lastChunkErr = null;
               break;
             } catch (chunkErr) {
@@ -681,16 +757,63 @@ export function SyncCenterView({
                   ? chunkErr
                   : new Error(`Không thể truy vấn hóa đơn ${dirLabel}.`);
               lastChunkErr = errObj;
-              const isRetryable =
-                attempt === 0 &&
-                (errObj.message.includes('HTML') ||
-                  errObj.message.includes('HTTP 502') ||
-                  errObj.message.includes('HTTP 503') ||
-                  errObj.message.includes('HTTP 504'));
-              if (isRetryable) {
-                await new Promise((r) => setTimeout(r, 1200));
+
+              const isWarmup =
+                (errObj instanceof ApiRequestError &&
+                  (errObj.kind === 'warmup' ||
+                    (errObj.kind === 'html' && errObj.status === 200))) ||
+                errObj.message.includes('Starting Server');
+
+              const isRateLimit =
+                (errObj instanceof ApiRequestError && errObj.kind === 'rate_limit') ||
+                errObj.message.includes('HTTP 429');
+
+              const isTransient =
+                (errObj instanceof ApiRequestError &&
+                  (errObj.kind === 'timeout' || errObj.kind === 'html')) ||
+                errObj.message.includes('HTML') ||
+                errObj.message.includes('HTTP 502') ||
+                errObj.message.includes('HTTP 503') ||
+                errObj.message.includes('HTTP 504');
+
+              if (isWarmup && warmupRetries < 5) {
+                warmupRetries += 1;
+                const waitMs = Math.min(6000, 2500 + (warmupRetries - 1) * 1000);
+                setSyncProgress(
+                  `Máy chủ đang khởi động lại — tự động thử lại ${dirLabel} (${chunk.from} – ${chunk.to}) [${warmupRetries}/5]...`
+                );
+                await new Promise((r) => setTimeout(r, waitMs));
+                setSyncProgress(baseStepLabel);
                 continue;
               }
+
+              if (isRateLimit && rateLimitRetries < 3) {
+                rateLimitRetries += 1;
+                const suggested =
+                  errObj instanceof ApiRequestError && errObj.retryAfterMs
+                    ? errObj.retryAfterMs
+                    : 4500;
+                const waitMs = Math.min(12000, suggested * rateLimitRetries);
+                const waitSec = Math.ceil(waitMs / 1000);
+                setSyncProgress(
+                  `Cổng Thuế đang giới hạn tốc độ (HTTP 429) — tạm nghỉ ${waitSec}s rồi tự động tiếp tục [${rateLimitRetries}/3]...`
+                );
+                await new Promise((r) => setTimeout(r, waitMs));
+                setSyncProgress(baseStepLabel);
+                continue;
+              }
+
+              if (isTransient && timeoutRetries < 2) {
+                timeoutRetries += 1;
+                const waitMs = 2200 * timeoutRetries;
+                setSyncProgress(
+                  `Kết nối tạm gián đoạn — đang thử lại ${dirLabel} (${chunk.from} – ${chunk.to}) [${timeoutRetries}/2]...`
+                );
+                await new Promise((r) => setTimeout(r, waitMs));
+                setSyncProgress(baseStepLabel);
+                continue;
+              }
+
               throw errObj;
             }
           }

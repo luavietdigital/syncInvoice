@@ -37,7 +37,7 @@ import {
   localApiFetch,
   onLocalDataChange,
 } from './desktopMode';
-import { parseApiJson } from './utils/apiResponse';
+import { fetchApiJsonWithWarmupRetry } from './utils/apiResponse';
 import {
   clampStr,
   FIELD_LIMITS,
@@ -442,17 +442,20 @@ export async function sealCompanyGdtPassword(
   companyId: string,
   password: string
 ): Promise<string> {
-  const authHeaders = await getApiAuthHeaders();
-  const res = await fetch('/api/gdt/seal-credential', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...authHeaders,
+  const { res, json } = await fetchApiJsonWithWarmupRetry<{ cipher?: string }>(
+    async () => {
+      const authHeaders = await getApiAuthHeaders();
+      return fetch('/api/gdt/seal-credential', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify({ companyId, password }),
+      });
     },
-    body: JSON.stringify({ companyId, password }),
-  });
-  const json = await parseApiJson<{ cipher?: string }>(
-    res,
     'Không thể mã hóa mật khẩu cổng thuế'
   );
   if (!res.ok || !json.cipher || !PATTERNS.gdtPasswordCipher.test(json.cipher)) {
@@ -1133,18 +1136,42 @@ export async function touchCompanySyncStatus(
   }
 }
 
-export async function deleteCompany(companyId: string): Promise<void> {
+export async function deleteCompany(
+  companyId: string,
+  options?: { uid?: string; deleteSyncedData?: boolean }
+): Promise<{ invoicesDeleted: number; logsDeleted: number }> {
+  const deleteSyncedData = Boolean(options?.deleteSyncedData);
   if (isDesktopLocalMode()) {
-    await localApiFetch(`/api/local/companies/${encodeURIComponent(companyId)}`, {
-      method: 'DELETE',
-    });
-    emitLocalDataChange('companies');
-    return;
+    const res = await localApiFetch<{
+      ok?: boolean;
+      invoicesDeleted?: number;
+      logsDeleted?: number;
+    }>(
+      `/api/local/companies/${encodeURIComponent(companyId)}?deleteSyncedData=${
+        deleteSyncedData ? '1' : '0'
+      }`,
+      {
+        method: 'DELETE',
+      }
+    );
+    emitLocalDataChange(deleteSyncedData ? 'all' : 'companies');
+    return {
+      invoicesDeleted: Number(res.invoicesDeleted) || 0,
+      logsDeleted: Number(res.logsDeleted) || 0,
+    };
+  }
+
+  let invoicesDeleted = 0;
+  let logsDeleted = 0;
+  if (deleteSyncedData && options?.uid) {
+    invoicesDeleted = await deleteCollectionDocsByOwner('invoices', options.uid, companyId);
+    logsDeleted = await deleteCollectionDocsByOwner('syncLogs', options.uid, companyId);
   }
 
   const path = `companies/${companyId}`;
   try {
     await deleteDoc(doc(db, 'companies', companyId));
+    return { invoicesDeleted, logsDeleted };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1468,49 +1495,77 @@ async function deleteCollectionDocsByOwner(
   const PAGE_SIZE = 300;
   const BATCH_SIZE = 150;
   let totalDeleted = 0;
+  let useOwnerFallback = false;
+  let fallbackCursor: QueryDocumentSnapshot<DocumentData> | null = null;
 
   // Paginated drain loop until zero matching documents remain
   for (let round = 0; round < 50; round += 1) {
     let docsToDelete: QueryDocumentSnapshot<DocumentData>[] = [];
-    try {
-      const q: Query<DocumentData> = companyId
-        ? query(
-            collection(db, collectionName),
-            where('ownerId', '==', uid),
-            where('companyId', '==', companyId),
-            limit(PAGE_SIZE)
-          )
-        : query(collection(db, collectionName), where('ownerId', '==', uid), limit(PAGE_SIZE));
-      const snap: QuerySnapshot<DocumentData> = await getDocs(q);
-      docsToDelete = snap.docs;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message.toLowerCase() : '';
-      if (companyId && (msg.includes('failed-precondition') || msg.includes('index'))) {
-        // Fallback if composite query needs index: scan by ownerId and filter client-side
-        const fallbackSnap: QuerySnapshot<DocumentData> = await getDocs(
-          query(collection(db, collectionName), where('ownerId', '==', uid), limit(500))
-        );
-        docsToDelete = fallbackSnap.docs.filter((d) => d.data().companyId === companyId);
-      } else {
-        handleFirestoreError(error, OperationType.DELETE, collectionName);
+    let scannedCount = 0;
+
+    if (!useOwnerFallback) {
+      try {
+        const q: Query<DocumentData> = companyId
+          ? query(
+              collection(db, collectionName),
+              where('ownerId', '==', uid),
+              where('companyId', '==', companyId),
+              limit(PAGE_SIZE)
+            )
+          : query(collection(db, collectionName), where('ownerId', '==', uid), limit(PAGE_SIZE));
+        const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+        docsToDelete = snap.docs;
+        scannedCount = snap.docs.length;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message.toLowerCase() : '';
+        if (companyId && (msg.includes('failed-precondition') || msg.includes('index'))) {
+          useOwnerFallback = true;
+        } else {
+          handleFirestoreError(error, OperationType.DELETE, collectionName);
+        }
       }
     }
 
-    if (docsToDelete.length === 0) break;
-
-    for (let i = 0; i < docsToDelete.length; i += BATCH_SIZE) {
-      const chunk = docsToDelete.slice(i, i + BATCH_SIZE);
-      const batch = writeBatch(db);
-      chunk.forEach((d) => batch.delete(d.ref));
+    if (useOwnerFallback && companyId) {
       try {
-        await batch.commit();
-        totalDeleted += chunk.length;
+        const fallbackQuery: Query<DocumentData> = fallbackCursor
+          ? query(
+              collection(db, collectionName),
+              where('ownerId', '==', uid),
+              startAfter(fallbackCursor),
+              limit(500)
+            )
+          : query(collection(db, collectionName), where('ownerId', '==', uid), limit(500));
+        const fallbackSnap: QuerySnapshot<DocumentData> = await getDocs(fallbackQuery);
+        scannedCount = fallbackSnap.docs.length;
+        if (scannedCount > 0) {
+          fallbackCursor = fallbackSnap.docs[scannedCount - 1];
+        }
+        docsToDelete = fallbackSnap.docs.filter((d) => d.data().companyId === companyId);
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, collectionName);
       }
     }
 
-    if (docsToDelete.length < PAGE_SIZE) break;
+    if (docsToDelete.length > 0) {
+      for (let i = 0; i < docsToDelete.length; i += BATCH_SIZE) {
+        const chunk = docsToDelete.slice(i, i + BATCH_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((d) => batch.delete(d.ref));
+        try {
+          await batch.commit();
+          totalDeleted += chunk.length;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.DELETE, collectionName);
+        }
+      }
+    }
+
+    if (useOwnerFallback) {
+      if (scannedCount < 500) break;
+    } else if (scannedCount < PAGE_SIZE) {
+      break;
+    }
   }
 
   return totalDeleted;

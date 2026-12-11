@@ -210,10 +210,32 @@ export class LocalDatabase {
     return saved;
   }
 
-  public deleteCompany(id: string): void {
+  public deleteCompany(
+    id: string,
+    deleteSyncedData: boolean = false
+  ): { invoicesDeleted: number; logsDeleted: number } {
     assertSafeId(id);
     const nextCompanies = this.state.companies.filter((c) => c.id !== id);
-    this.saveToDisk({ ...this.state, companies: nextCompanies });
+    if (!deleteSyncedData) {
+      this.saveToDisk({ ...this.state, companies: nextCompanies });
+      return { invoicesDeleted: 0, logsDeleted: 0 };
+    }
+
+    const beforeInv = this.state.invoices.length;
+    const nextInvoices = this.state.invoices.filter((inv) => inv.companyId !== id);
+    const invoicesDeleted = beforeInv - nextInvoices.length;
+
+    const beforeLogs = this.state.syncLogs.length;
+    const nextLogs = this.state.syncLogs.filter((log) => log.companyId !== id);
+    const logsDeleted = beforeLogs - nextLogs.length;
+
+    this.saveToDisk({
+      ...this.state,
+      companies: nextCompanies,
+      invoices: nextInvoices,
+      syncLogs: nextLogs,
+    });
+    return { invoicesDeleted, logsDeleted };
   }
 
   // ==================== INVOICES ====================
