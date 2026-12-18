@@ -16,6 +16,12 @@ import {
   type PartnerTaxStatus,
 } from '../types';
 import { roundMoney } from './formatters';
+import { buildInvoiceXmlString } from './invoiceXml';
+import {
+  resolveProviderMetadataFromPairs,
+  type ExtractedProviderMetadata,
+  type KeyValueField,
+} from './einvoiceProvider';
 
 /**
  * Canonical deduplication key matching server.ts buildServerGdtDedupKey:
@@ -112,6 +118,95 @@ function getXmlText(parent: Element | Document | null, tagName: string): string 
   if (!parent) return '';
   const el = parent.getElementsByTagName(tagName)[0];
   return el?.textContent?.trim() || '';
+}
+
+function getXmlFirstNonEmpty(parent: Element | Document | null, tagNames: string[]): string {
+  for (const tag of tagNames) {
+    const v = getXmlText(parent, tag);
+    if (v) return v;
+  }
+  return '';
+}
+
+function extractXmlProviderMetadata(doc: Document, nBan: Element | null): ExtractedProviderMetadata {
+  const pairs: KeyValueField[] = [];
+  const ttinNodes = Array.from(doc.getElementsByTagName('TTin'));
+  for (const node of ttinNodes) {
+    const key = getXmlFirstNonEmpty(node, ['TTruong', 'TenTruong', 'Ten', 'Key', 'Field']);
+    const value = getXmlFirstNonEmpty(node, ['DLieu', 'GiaTri', 'Value']);
+    if (value) {
+      pairs.push({ key: key || 'TTKhac', value });
+    }
+  }
+
+  return resolveProviderMetadataFromPairs({
+    directProviderTaxCode: getXmlFirstNonEmpty(doc, [
+      'MSTTCGP',
+      'MstTcgp',
+      'msttcgp',
+      'MSTNCC',
+      'MSTNhaCungCap',
+    ]),
+    directProviderName: getXmlFirstNonEmpty(doc, [
+      'TTTCGP',
+      'TenTCGP',
+      'TenNCC',
+      'NhaCungCap',
+    ]),
+    directLookupUrl: getXmlFirstNonEmpty(doc, [
+      'LinkTraCuu',
+      'UrlTraCuu',
+      'DuongDanTraCuu',
+      'PortalLink',
+      'LookupUrl',
+      'SearchUrl',
+      'Link',
+    ]),
+    directSecretCode: getXmlFirstNonEmpty(doc, [
+      'MaBiMat',
+      'MaTraCuu',
+      'SecretCode',
+      'ReservationCode',
+      'TransactionID',
+      'Fkey',
+      'fkey',
+      'MTC',
+      'KeyTraCuu',
+      'LookupCode',
+      'InvoiceCode',
+    ]),
+    sellerWebsite: getXmlFirstNonEmpty(nBan, ['Website', 'NBWebsite']) || getXmlText(doc, 'NBWebsite'),
+    pairs,
+  });
+}
+
+function extractGdtProviderMetadata(raw: Record<string, unknown>): ExtractedProviderMetadata {
+  const pairs: KeyValueField[] = [];
+  const rawLists = [raw.ttkhac, raw.cttkhac];
+  for (const list of rawLists) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const key = String(rec.ttruong ?? rec.TTruong ?? rec.ten ?? rec.key ?? '').trim();
+      const valRaw = rec.dlieu ?? rec.DLieu ?? rec.giatri ?? rec.value ?? '';
+      const value = String(valRaw ?? '').trim();
+      if (value) {
+        pairs.push({ key: key || 'ttkhac', value });
+      }
+    }
+  }
+
+  return resolveProviderMetadataFromPairs({
+    directProviderTaxCode: String(raw.msttcgp ?? raw.mstTcgp ?? ''),
+    directProviderName: String(raw.tttcgp ?? raw.tentcgp ?? ''),
+    directLookupUrl: String(raw.linktracuu ?? raw.urltracuu ?? ''),
+    directSecretCode: String(
+      raw.mabimat ?? raw.matracuu ?? raw.secretCode ?? raw.reservationCode ?? raw.fkey ?? ''
+    ),
+    sellerWebsite: String(raw.nbwebsite ?? ''),
+    pairs,
+  });
 }
 
 function parseNumber(val: unknown): number {
@@ -327,6 +422,8 @@ export function parseVietnameseXmlInvoice(
       : 'coded'
     : 'uncoded';
 
+  const providerMeta = extractXmlProviderMetadata(doc, nBan);
+
   const draft: InvoiceInput = {
     companyId: company.id,
     companyTaxCode: company.taxCode,
@@ -357,6 +454,14 @@ export function parseVietnameseXmlInvoice(
     items,
     source: 'xml_import',
     accountingNote: '',
+    ...(providerMeta.providerTaxCode ? { providerTaxCode: providerMeta.providerTaxCode } : {}),
+    ...(providerMeta.providerName ? { providerName: providerMeta.providerName } : {}),
+    ...(providerMeta.providerLookupUrl
+      ? { providerLookupUrl: providerMeta.providerLookupUrl }
+      : {}),
+    ...(providerMeta.providerSecretCode
+      ? { providerSecretCode: providerMeta.providerSecretCode }
+      : {}),
   };
 
   draft.riskFlags = computeRiskFlags(draft, existingInvoices);
@@ -914,6 +1019,7 @@ export function normalizeGdtPortalInvoices(
       computeGdtAmounts(raw, templateCode);
     const cqtCode = String(raw.mhdon || '');
     const serialNumber = String(raw.khhdon || 'C26TAA');
+    const providerMeta = extractGdtProviderMetadata(raw);
 
     const draft: InvoiceInput = {
       companyId: company.id,
@@ -956,6 +1062,14 @@ export function normalizeGdtPortalInvoices(
       items,
       source: 'gdt_sync',
       accountingNote: '',
+      ...(providerMeta.providerTaxCode ? { providerTaxCode: providerMeta.providerTaxCode } : {}),
+      ...(providerMeta.providerName ? { providerName: providerMeta.providerName } : {}),
+      ...(providerMeta.providerLookupUrl
+        ? { providerLookupUrl: providerMeta.providerLookupUrl }
+        : {}),
+      ...(providerMeta.providerSecretCode
+        ? { providerSecretCode: providerMeta.providerSecretCode }
+        : {}),
     };
     draft.riskFlags = computeRiskFlags(draft, existingInvoices);
     return draft;
@@ -965,7 +1079,7 @@ export function normalizeGdtPortalInvoices(
 /**
  * Parse a single GDT /query/invoices/detail response to enrich an existing Invoice
  * with itemized fees (thttlphi / dslphi), line items (hdhhdvu), Hóa đơn bán hàng subtotal,
- * NQ tax reduction / discount, and updated riskFlags.
+ * NQ tax reduction / discount, provider lookup metadata, and updated riskFlags.
  */
 export function extractGdtInvoiceDetailPatch(
   detail: Record<string, unknown>,
@@ -980,6 +1094,10 @@ export function extractGdtInvoiceDetailPatch(
   items: InvoiceItem[];
   riskFlags: string[];
   cqtCode: string;
+  providerTaxCode: string;
+  providerName: string;
+  providerLookupUrl: string;
+  providerSecretCode: string;
 } {
   const templateCode = String(detail.khmshdon || existing.templateCode || '1');
   const computed = computeGdtAmounts(detail, templateCode, {
@@ -989,6 +1107,7 @@ export function extractGdtInvoiceDetailPatch(
   });
   const cqtCode = String(detail.mhdon || existing.cqtCode || '');
   const nextItems = computed.items.length > 0 ? computed.items : existing.items;
+  const extractedProvider = extractGdtProviderMetadata(detail);
 
   const riskFlags = computeRiskFlags(
     {
@@ -1013,6 +1132,10 @@ export function extractGdtInvoiceDetailPatch(
     items: nextItems,
     riskFlags,
     cqtCode,
+    providerTaxCode: extractedProvider.providerTaxCode || existing.providerTaxCode || '',
+    providerName: extractedProvider.providerName || existing.providerName || '',
+    providerLookupUrl: extractedProvider.providerLookupUrl || existing.providerLookupUrl || '',
+    providerSecretCode: extractedProvider.providerSecretCode || existing.providerSecretCode || '',
   };
 }
 
@@ -1212,95 +1335,7 @@ export async function exportInvoicesToExcel(
  * Download a standards-compliant Vietnamese electronic invoice XML file
  */
 export function downloadInvoiceXml(inv: Invoice): void {
-  const esc = (s: string) =>
-    String(s || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-
-  const isPurchase = inv.direction === 'purchase';
-  const seller = isPurchase
-    ? { name: inv.partnerName, mst: inv.partnerTaxCode, addr: inv.partnerAddress }
-    : { name: inv.companyName, mst: inv.companyTaxCode, addr: '' };
-  const buyer = isPurchase
-    ? { name: inv.companyName, mst: inv.companyTaxCode, addr: '' }
-    : { name: inv.partnerName, mst: inv.partnerTaxCode, addr: inv.partnerAddress };
-
-  const itemsXml = (inv.items.length > 0
-    ? inv.items
-    : [
-        {
-          stt: 1,
-          name: 'Hàng hóa, dịch vụ theo hóa đơn',
-          unit: 'Lần',
-          quantity: 1,
-          unitPrice: inv.subtotal,
-          vatRate: inv.vatRateSummary,
-          amount: inv.subtotal,
-          vatAmount: inv.vatAmount,
-        },
-      ]
-  )
-    .map(
-      (it) => `      <HHDVu>
-        <STT>${it.stt}</STT>
-        <THHDVu>${esc(it.name)}</THHDVu>
-        <DVTinh>${esc(it.unit)}</DVTinh>
-        <SLuong>${it.quantity}</SLuong>
-        <DGia>${it.unitPrice}</DGia>
-        <ThTien>${it.amount}</ThTien>
-        <TSuat>${esc(it.vatRate)}</TSuat>
-      </HHDVu>`
-    )
-    .join('\n');
-
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<HDon>
-  <DLHDon>
-    <TTChung>
-      <PBan>2.0.1</PBan>
-      <THDon>HÓA ĐƠN GIÁ TRỊ GIA TĂNG</THDon>
-      <KHMSHDon>${esc(inv.templateCode)}</KHMSHDon>
-      <KHHDon>${esc(inv.serialNumber)}</KHHDon>
-      <SHDon>${esc(inv.invoiceNumber)}</SHDon>
-      <NLap>${esc(inv.issueDate)}</NLap>
-      <DVTTe>${esc(inv.currency)}</DVTTe>
-      <HTTToan>${esc(inv.paymentMethod)}</HTTToan>
-    </TTChung>
-    <NDHDon>
-      <NBan>
-        <Ten>${esc(seller.name)}</Ten>
-        <MST>${esc(seller.mst)}</MST>
-        <DChi>${esc(seller.addr)}</DChi>
-      </NBan>
-      <NMua>
-        <Ten>${esc(buyer.name)}</Ten>
-        <MST>${esc(buyer.mst)}</MST>
-        <DChi>${esc(buyer.addr)}</DChi>
-      </NMua>
-      <DSHHDVu>
-${itemsXml}
-      </DSHHDVu>
-      <TToan>
-        <TgTCThue>${inv.subtotal}</TgTCThue>
-        <TgTThue>${inv.vatAmount}</TgTThue>${
-          inv.discountAmount ? `\n        <TTCKTMai>${inv.discountAmount}</TTCKTMai>` : ''
-        }${
-          inv.fees && inv.fees.length > 0
-            ? `\n        <DSLPhi>\n${inv.fees
-                .map(
-                  (f) =>
-                    `          <LPhi>\n            <TLPhi>${esc(f.name)}</TLPhi>\n            <TPhi>${f.amount}</TPhi>\n          </LPhi>`
-                )
-                .join('\n')}\n        </DSLPhi>`
-            : ''
-        }
-        <TgTTTBSo>${inv.totalAmount}</TgTTTBSo>
-      </TToan>
-    </NDHDon>
-  </DLHDon>
-  <MCCQT>${esc(inv.cqtCode)}</MCCQT>
-</HDon>`;
+  const xml = buildInvoiceXmlString(inv);
 
   const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);

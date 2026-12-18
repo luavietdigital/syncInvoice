@@ -40,12 +40,14 @@ import {
 import { fetchApiJsonWithWarmupRetry } from './utils/apiResponse';
 import {
   clampStr,
+  compareSemver,
   FIELD_LIMITS,
   PATTERNS,
   sanitizeId,
   type AccountingStatus,
   type Company,
   type ConnectionStatus,
+  type DesktopRelease,
   type Invoice,
   type PartnerTaxStatus,
   type PromoBanner,
@@ -1235,6 +1237,18 @@ function buildSafeInvoiceData(uid: string, input: InvoiceInput) {
     })),
     source: input.source,
     accountingNote: clampStr(input.accountingNote, FIELD_LIMITS.notesMax),
+    ...(input.providerTaxCode
+      ? { providerTaxCode: clampStr(input.providerTaxCode, FIELD_LIMITS.providerTaxCodeMax) }
+      : {}),
+    ...(input.providerName
+      ? { providerName: clampStr(input.providerName, FIELD_LIMITS.providerNameMax) }
+      : {}),
+    ...(input.providerLookupUrl && PATTERNS.providerLookupUrl.test(input.providerLookupUrl)
+      ? { providerLookupUrl: clampStr(input.providerLookupUrl, FIELD_LIMITS.providerLookupUrlMax) }
+      : {}),
+    ...(input.providerSecretCode
+      ? { providerSecretCode: clampStr(input.providerSecretCode, FIELD_LIMITS.providerSecretCodeMax) }
+      : {}),
   };
 }
 
@@ -1357,9 +1371,14 @@ export async function updateInvoiceDetailEnrichment(
     items: Invoice['items'];
     riskFlags: string[];
     cqtCode: string;
+    providerTaxCode?: string;
+    providerName?: string;
+    providerLookupUrl?: string;
+    providerSecretCode?: string;
   }
 ): Promise<void> {
-  const patch = {
+  const safeLookupUrl = clampStr(updates.providerLookupUrl || '', FIELD_LIMITS.providerLookupUrlMax);
+  const patch: Record<string, unknown> = {
     subtotal: roundMoney2(updates.subtotal),
     vatAmount: roundMoney2(updates.vatAmount),
     totalAmount: roundMoney2(updates.totalAmount),
@@ -1381,6 +1400,61 @@ export async function updateInvoiceDetailEnrichment(
     })),
     riskFlags: updates.riskFlags.slice(0, FIELD_LIMITS.riskFlagsMax).map((f) => clampStr(f, 40)),
     cqtCode: clampStr(updates.cqtCode, FIELD_LIMITS.cqtCodeMax),
+  };
+
+  if (updates.providerTaxCode !== undefined) {
+    patch.providerTaxCode = clampStr(updates.providerTaxCode, FIELD_LIMITS.providerTaxCodeMax);
+  }
+  if (updates.providerName !== undefined) {
+    patch.providerName = clampStr(updates.providerName, FIELD_LIMITS.providerNameMax);
+  }
+  if (updates.providerLookupUrl !== undefined) {
+    patch.providerLookupUrl = PATTERNS.providerLookupUrl.test(safeLookupUrl) ? safeLookupUrl : '';
+  }
+  if (updates.providerSecretCode !== undefined) {
+    patch.providerSecretCode = clampStr(
+      updates.providerSecretCode,
+      FIELD_LIMITS.providerSecretCodeMax
+    );
+  }
+
+  if (isDesktopLocalMode()) {
+    await localApiFetch(`/api/local/invoices/${encodeURIComponent(invoiceId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ patch }),
+    });
+    return;
+  }
+
+  const path = `invoices/${invoiceId}`;
+  try {
+    await updateDoc(doc(db, 'invoices', invoiceId), {
+      ...patch,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateInvoiceProviderInfo(
+  invoiceId: string,
+  updates: {
+    providerTaxCode: string;
+    providerName: string;
+    providerLookupUrl: string;
+    providerSecretCode: string;
+  }
+): Promise<void> {
+  const safeUrl = clampStr(updates.providerLookupUrl, FIELD_LIMITS.providerLookupUrlMax);
+  if (safeUrl && !PATTERNS.providerLookupUrl.test(safeUrl)) {
+    throw new Error('Link tra cứu phải bắt đầu bằng https:// hoặc http://.');
+  }
+  const patch = {
+    providerTaxCode: clampStr(updates.providerTaxCode, FIELD_LIMITS.providerTaxCodeMax),
+    providerName: clampStr(updates.providerName, FIELD_LIMITS.providerNameMax),
+    providerLookupUrl: safeUrl,
+    providerSecretCode: clampStr(updates.providerSecretCode, FIELD_LIMITS.providerSecretCodeMax),
   };
 
   if (isDesktopLocalMode()) {
@@ -1648,5 +1722,194 @@ export async function createSyncLog(uid: string, input: SyncLogInput): Promise<s
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// ==================== DESKTOP RELEASE ANNOUNCEMENTS ====================
+
+export type DesktopReleaseInput = Omit<
+  DesktopRelease,
+  'id' | 'updatedBy' | 'publishedAt' | 'createdAt' | 'updatedAt'
+>;
+
+function sortDesktopReleases(list: DesktopRelease[]): DesktopRelease[] {
+  return [...list].sort((a, b) => {
+    const semCmp = compareSemver(b.version, a.version);
+    if (semCmp !== 0) return semCmp;
+    const ta = b.publishedAt?.toMillis?.() ?? b.updatedAt?.toMillis?.() ?? 0;
+    const tb = a.publishedAt?.toMillis?.() ?? a.updatedAt?.toMillis?.() ?? 0;
+    return ta - tb;
+  });
+}
+
+function buildSafeDesktopReleasePayload(uid: string, input: DesktopReleaseInput) {
+  const version = clampStr(input.version.replace(/^v/i, ''), FIELD_LIMITS.releaseVersionMax);
+  if (!PATTERNS.releaseVersion.test(version)) {
+    throw new Error('Số phiên bản phải đúng định dạng (ví dụ: 1.0.1 hoặc 1.2.0).');
+  }
+  const title = clampStr(input.title, FIELD_LIMITS.releaseTitleMax);
+  if (title.length < 2) {
+    throw new Error('Tiêu đề thông báo cần tối thiểu 2 ký tự.');
+  }
+  const releaseNotes = clampStr(input.releaseNotes, FIELD_LIMITS.releaseNotesMax);
+  if (!releaseNotes) {
+    throw new Error('Vui lòng liệt kê ít nhất một tính năng mới hoặc nội dung thay đổi.');
+  }
+  const downloadUrl = clampStr(input.downloadUrl, FIELD_LIMITS.releaseUrlMax);
+  if (!PATTERNS.releaseDownloadUrl.test(downloadUrl) || downloadUrl.length < 10) {
+    throw new Error('Đường dẫn tải bộ cài .exe phải bắt đầu bằng https://');
+  }
+  const sha256 = clampStr(input.sha256, FIELD_LIMITS.releaseSha256Max).toLowerCase();
+  if (!PATTERNS.releaseSha256.test(sha256)) {
+    throw new Error('Mã SHA-256 phải gồm đúng 64 ký tự hex (hoặc để trống).');
+  }
+
+  return {
+    version,
+    title,
+    releaseNotes,
+    downloadUrl,
+    sha256,
+    mandatory: Boolean(input.mandatory),
+    active: Boolean(input.active),
+    updatedBy: uid,
+    publishedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export function subscribeActiveDesktopReleases(
+  onData: (releases: DesktopRelease[]) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  const path = 'desktopReleases';
+  const q = query(collection(db, path), where('active', '==', true), limit(5));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = sortDesktopReleases(
+        snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<DesktopRelease, 'id'>),
+        }))
+      );
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onErr?.(e as Error);
+      }
+    }
+  );
+}
+
+export async function fetchLatestActiveDesktopRelease(): Promise<DesktopRelease | null> {
+  const path = 'desktopReleases';
+  try {
+    const q = query(collection(db, path), where('active', '==', true), limit(5));
+    const snapshot = await getDocs(q);
+    const list = sortDesktopReleases(
+      snapshot.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<DesktopRelease, 'id'>),
+      }))
+    );
+    return list[0] || null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeAllDesktopReleases(
+  onData: (releases: DesktopRelease[]) => void,
+  onErr: (err: Error) => void
+): Unsubscribe {
+  const path = 'desktopReleases';
+  const q = query(collection(db, path), limit(25));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = sortDesktopReleases(
+        snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<DesktopRelease, 'id'>),
+        }))
+      );
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onErr(e as Error);
+      }
+    }
+  );
+}
+
+export async function createDesktopRelease(
+  uid: string,
+  input: DesktopReleaseInput,
+  customId?: string
+): Promise<string> {
+  const payload = buildSafeDesktopReleasePayload(uid, input);
+  const id = sanitizeId(
+    customId || `rel_${payload.version.replace(/\./g, '_')}_${Date.now().toString(36)}`
+  );
+  const path = `desktopReleases/${id}`;
+  try {
+    await setDoc(doc(db, 'desktopReleases', id), {
+      ...payload,
+      createdAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateDesktopRelease(
+  uid: string,
+  releaseId: string,
+  input: DesktopReleaseInput
+): Promise<void> {
+  const safeId = sanitizeId(releaseId);
+  const path = `desktopReleases/${safeId}`;
+  const payload = buildSafeDesktopReleasePayload(uid, input);
+  try {
+    await updateDoc(doc(db, 'desktopReleases', safeId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleDesktopReleaseActive(
+  uid: string,
+  releaseId: string,
+  active: boolean
+): Promise<void> {
+  const safeId = sanitizeId(releaseId);
+  const path = `desktopReleases/${safeId}`;
+  try {
+    await updateDoc(doc(db, 'desktopReleases', safeId), {
+      active: Boolean(active),
+      publishedAt: serverTimestamp(),
+      updatedBy: uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteDesktopRelease(releaseId: string): Promise<void> {
+  const safeId = sanitizeId(releaseId);
+  const path = `desktopReleases/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'desktopReleases', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

@@ -1,6 +1,15 @@
 import React from 'react';
-import { CloudDownload, Download, Loader2, Printer, X } from 'lucide-react';
+import {
+  CloudDownload,
+  Download,
+  ExternalLink,
+  FileDown,
+  Loader2,
+  Printer,
+  X,
+} from 'lucide-react';
 import { INVOICE_STATUS_LABELS, type Invoice } from '../types';
+import { buildPrefilledProviderLookupUrl, normalizeWebHttpUrl } from '../utils/einvoiceProvider';
 import {
   formatDateVN,
   formatNumberVN,
@@ -12,12 +21,21 @@ import {
   printInvoiceRepresentation,
 } from '../utils/invoicePrint';
 
+export interface ProviderFeedbackNotice {
+  type: 'info' | 'portal' | 'error';
+  message: string;
+  portalUrl?: string;
+}
+
 interface InvoicePrintPreviewModalProps {
   invoice: Invoice | null;
   onClose: () => void;
   onNotify: (msg: string) => void;
   onRefreshDetailFromGdt?: () => void;
   refreshingDetail?: boolean;
+  onDownloadFromProvider?: () => void;
+  downloadingFromProvider?: boolean;
+  providerFeedback?: ProviderFeedbackNotice | null;
 }
 
 export function InvoicePrintPreviewModal({
@@ -26,6 +44,9 @@ export function InvoicePrintPreviewModal({
   onNotify,
   onRefreshDetailFromGdt,
   refreshingDetail = false,
+  onDownloadFromProvider,
+  downloadingFromProvider = false,
+  providerFeedback = null,
 }: InvoicePrintPreviewModalProps) {
   if (!invoice) return null;
 
@@ -130,6 +151,27 @@ export function InvoicePrintPreviewModal({
               Tải chi tiết hàng &amp; phí từ GDT
             </button>
           )}
+          {onDownloadFromProvider &&
+            Boolean(
+              invoice.providerLookupUrl ||
+                invoice.providerSecretCode ||
+                invoice.providerTaxCode ||
+                invoice.providerName
+            ) && (
+              <button
+                type="button"
+                onClick={onDownloadFromProvider}
+                disabled={downloadingFromProvider}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                {downloadingFromProvider ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="w-3.5 h-3.5" />
+                )}
+                Tải bản gốc từ NCC
+              </button>
+            )}
           <button
             type="button"
             onClick={handlePrintNow}
@@ -156,6 +198,29 @@ export function InvoicePrintPreviewModal({
           </button>
         </div>
       </div>
+
+      {providerFeedback && (
+        <div
+          className={`no-print px-4 sm:px-6 py-2.5 text-xs border-b flex flex-wrap items-center justify-between gap-2 ${
+            providerFeedback.type === 'error'
+              ? 'bg-red-50 border-red-200 text-red-800'
+              : 'bg-indigo-50 border-indigo-200 text-indigo-900'
+          }`}
+        >
+          <span>{providerFeedback.message}</span>
+          {providerFeedback.portalUrl && normalizeWebHttpUrl(providerFeedback.portalUrl) && (
+            <a
+              href={normalizeWebHttpUrl(providerFeedback.portalUrl)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:underline whitespace-nowrap"
+            >
+              Mở cổng tra cứu NCC
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
+        </div>
+      )}
 
       {/* Scrollable A4 Sheet Container */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-8">
@@ -402,8 +467,32 @@ export function InvoicePrintPreviewModal({
             </div>
           </div>
 
-          <div className="mt-6 pt-2.5 border-t border-slate-300 text-center text-[11px] italic text-slate-500">
-            (Bản thể hiện được xuất từ SyncInvoice — đối chiếu dữ liệu hóa đơn điện tử theo quy định về hóa đơn điện tử, chứng từ điện tử của Chính phủ và Bộ Tài chính)
+          <div className="mt-6 pt-2.5 border-t border-slate-300 text-center text-[11px] italic text-slate-500 space-y-1">
+            <div>
+              (Bản thể hiện được xuất từ SyncInvoice — đối chiếu dữ liệu hóa đơn điện tử theo quy định về hóa đơn điện tử, chứng từ điện tử của Chính phủ và Bộ Tài chính)
+            </div>
+            {(invoice.providerName || invoice.providerLookupUrl || invoice.providerSecretCode) && (
+              <div className="not-italic text-slate-600 break-all">
+                {invoice.providerName && (
+                  <span>
+                    NCC giải pháp: <strong className="font-medium">{invoice.providerName}</strong>
+                    {invoice.providerTaxCode ? ` (${invoice.providerTaxCode})` : ''}
+                  </span>
+                )}
+                {buildPrefilledProviderLookupUrl(invoice) && (
+                  <span>
+                    {invoice.providerName ? ' · ' : ''}Tra cứu:{' '}
+                    <span className="font-mono">{buildPrefilledProviderLookupUrl(invoice)}</span>
+                  </span>
+                )}
+                {invoice.providerSecretCode && (
+                  <span>
+                    {' · '}Mã tra cứu/bí mật:{' '}
+                    <span className="font-mono font-semibold">{invoice.providerSecretCode}</span>
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

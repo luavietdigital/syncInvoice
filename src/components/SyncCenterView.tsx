@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
   CloudDownload,
   Eye,
   EyeOff,
   FileUp,
+  FolderOpen,
   History,
   Loader2,
   Lock,
@@ -13,6 +15,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { isDesktopLocalMode, openCompanyArchiveFolder } from '../desktopMode';
 import {
   batchCreateInvoices,
   clearSyncedData,
@@ -101,6 +104,7 @@ interface SyncCenterViewProps {
   onNotify: (msg: string) => void;
   onCompanyInvoicesSynced: (companyId: string) => Promise<void> | void;
   onSyncedDataCleared: (companyId?: string) => void;
+  onOpenCompanyArchive?: (companyId: string) => void;
 }
 
 export function SyncCenterView({
@@ -115,6 +119,7 @@ export function SyncCenterView({
   onNotify,
   onCompanyInvoicesSynced,
   onSyncedDataCleared,
+  onOpenCompanyArchive,
 }: SyncCenterViewProps) {
   const [activeTab, setActiveTab] = useState<'gdt' | 'import' | 'logs'>('gdt');
   const [targetCompanyId, setTargetCompanyId] = useState<string>(
@@ -952,6 +957,32 @@ export function SyncCenterView({
                   </option>
                 ))}
               </select>
+            </>
+          )}
+          {selectedCompany && (
+            <>
+              {isDesktopLocalMode() && (
+                <button
+                  type="button"
+                  onClick={() => void openCompanyArchiveFolder(selectedCompany.id)}
+                  title="Mở thư mục lưu tệp hóa đơn (MST - Tên công ty) trên ổ cứng"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F766E] bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  Mở thư mục lưu
+                </button>
+              )}
+              {onOpenCompanyArchive && (
+                <button
+                  type="button"
+                  onClick={() => onOpenCompanyArchive(selectedCompany.id)}
+                  title="Xem & lọc tệp hóa đơn trong kho lưu trữ"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  Kho tệp HĐ
+                </button>
+              )}
             </>
           )}
           {(invoices.length > 0 || syncLogs.length > 0) && (

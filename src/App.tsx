@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   AlertTriangle,
+  Archive,
   ArrowDownLeft,
   ArrowUpRight,
   BookOpen,
@@ -17,10 +18,12 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { CompaniesView } from './components/CompaniesView';
 import { CompanyModal } from './components/CompanyModal';
+import { DesktopUpdateModal } from './components/DesktopUpdateModal';
 import { InvoiceDetailDrawer } from './components/InvoiceDetailDrawer';
 import { InvoiceTableView } from './components/InvoiceTableView';
 import { LocalDataModal } from './components/LocalDataModal';
@@ -28,7 +31,11 @@ import { OverviewView, ReportsView } from './components/OverviewAndReportsView';
 import { PromoBannerAdminView } from './components/PromoBannerAdminView';
 import { PromoBannerBar } from './components/PromoBannerBar';
 import { SyncCenterView, type GdtSessionState } from './components/SyncCenterView';
-import { isDesktopLocalMode, LOCAL_ACCOUNTANT_UID } from './desktopMode';
+import {
+  getDesktopBridge,
+  isDesktopLocalMode,
+  LOCAL_ACCOUNTANT_UID,
+} from './desktopMode';
 import {
   auth,
   createCompany,
@@ -38,7 +45,9 @@ import {
   loadCachedPromoBanners,
   signInWithGoogle,
   signOutUser,
+  subscribeActiveDesktopReleases,
   subscribeActivePromoBanners,
+  subscribeAllDesktopReleases,
   subscribeAllPromoBanners,
   subscribeCompanies,
   subscribeSyncLogs,
@@ -47,9 +56,11 @@ import {
 } from './firebase';
 import {
   ADMIN_EMAIL,
+  compareSemver,
   type AccountingStatus,
   type ActiveNavSection,
   type Company,
+  type DesktopRelease,
   type Invoice,
   type PromoBanner,
   type SyncLog,
@@ -64,11 +75,13 @@ const SECTION_TITLES: Record<ActiveNavSection, string> = {
   sync_center: 'Đồng bộ & Nhập file hóa đơn',
   risk_audit: 'Cảnh báo rủi ro & Kiểm soát',
   reports: 'Xuất bảng kê GTGT & MISA',
-  promo_admin: 'Quản trị Banner quảng cáo',
+  promo_admin: 'Quản trị Banner & Cập nhật',
 };
 
 export default function App() {
   const desktopMode = isDesktopLocalMode();
+  const desktopBridge = getDesktopBridge();
+  const currentAppVersion = desktopBridge?.appVersion || '1.0.0';
   const [authReady, setAuthReady] = useState(desktopMode);
   const [user, setUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -82,6 +95,11 @@ export default function App() {
   const [promoBanners, setPromoBanners] = useState<PromoBanner[]>(() => loadCachedPromoBanners());
   const [adminPromoBanners, setAdminPromoBanners] = useState<PromoBanner[]>([]);
   const [adminPromoLoading, setAdminPromoLoading] = useState(false);
+  const [adminDesktopReleases, setAdminDesktopReleases] = useState<DesktopRelease[]>([]);
+  const [adminReleasesLoading, setAdminReleasesLoading] = useState(false);
+  const [latestDesktopRelease, setLatestDesktopRelease] = useState<DesktopRelease | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const autoPromptedVersionRef = useRef<string | null>(null);
   const [dataLoading, setDataLoading] = useState(true);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
 
@@ -95,9 +113,15 @@ export default function App() {
   const [editingCompany, setEditingCompany] = useState<Company | null>(null);
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
   const [localDataModalOpen, setLocalDataModalOpen] = useState(false);
+  const [archiveModalCompanyId, setArchiveModalCompanyId] = useState<string | undefined>(undefined);
   const [gdtSession, setGdtSession] = useState<GdtSessionState | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  function openArchiveModal(companyId?: string) {
+    setArchiveModalCompanyId(companyId && companyId !== 'ALL' ? companyId : undefined);
+    setLocalDataModalOpen(true);
+  }
 
   function notify(message: string) {
     setToast(message);
@@ -233,11 +257,30 @@ export default function App() {
     return unsub;
   }, [authReady, uid]);
 
-  // Admin-only full Promo Banners subscription when viewing Banner Manager
+  // Live subscription to active Desktop release announcements (Desktop Mode only)
+  useEffect(() => {
+    if (!desktopMode || !authReady) return;
+    const unsub = subscribeActiveDesktopReleases((list) => {
+      const top = list[0] || null;
+      if (top && compareSemver(top.version, currentAppVersion) > 0) {
+        setLatestDesktopRelease(top);
+        if (autoPromptedVersionRef.current !== top.version) {
+          autoPromptedVersionRef.current = top.version;
+          setUpdateModalOpen(true);
+        }
+      } else {
+        setLatestDesktopRelease(null);
+      }
+    });
+    return unsub;
+  }, [desktopMode, authReady, currentAppVersion]);
+
+  // Admin-only full Promo Banners & Desktop Releases subscription when viewing Admin view
   useEffect(() => {
     if (!authReady || !uid || !isAdminUser || activeSection !== 'promo_admin') return;
     setAdminPromoLoading(true);
-    const unsub = subscribeAllPromoBanners(
+    setAdminReleasesLoading(true);
+    const unsubBanners = subscribeAllPromoBanners(
       (list) => {
         setAdminPromoBanners(list);
         setAdminPromoLoading(false);
@@ -247,7 +290,20 @@ export default function App() {
         setAdminPromoLoading(false);
       }
     );
-    return unsub;
+    const unsubReleases = subscribeAllDesktopReleases(
+      (list) => {
+        setAdminDesktopReleases(list);
+        setAdminReleasesLoading(false);
+      },
+      (err) => {
+        setFirestoreError(err.message);
+        setAdminReleasesLoading(false);
+      }
+    );
+    return () => {
+      unsubBanners();
+      unsubReleases();
+    };
   }, [authReady, uid, isAdminUser, activeSection]);
 
   // If the global firm-wide fetch hit the 5,000-invoice cap, ensure switching to a specific company loads 100% of that company's invoices
@@ -482,7 +538,13 @@ export default function App() {
     },
     { id: 'reports', label: 'Bảng kê & Xuất MISA', icon: FileSpreadsheet },
     ...(isAdminUser
-      ? [{ id: 'promo_admin' as ActiveNavSection, label: 'Quản trị Banner', icon: Megaphone }]
+      ? [
+          {
+            id: 'promo_admin' as ActiveNavSection,
+            label: 'Banner & Cập nhật',
+            icon: Megaphone,
+          },
+        ]
       : []),
   ];
 
@@ -592,8 +654,8 @@ export default function App() {
         {desktopMode ? (
           <button
             type="button"
-            onClick={() => setLocalDataModalOpen(true)}
-            title="Dữ liệu cục bộ & Sao lưu trên máy tính"
+            onClick={() => openArchiveModal(selectedCompanyId)}
+            title="Kho tệp hóa đơn & Dữ liệu trên máy tính"
             className="p-2 text-teal-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors shrink-0"
           >
             <HardDrive className="w-4 h-4" />
@@ -659,16 +721,30 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {desktopMode && (
+            {desktopMode && latestDesktopRelease && (
               <button
                 type="button"
-                onClick={() => setLocalDataModalOpen(true)}
-                className="hidden md:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F766E] bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                onClick={() => setUpdateModalOpen(true)}
+                title={`Đã có bản cập nhật mới v${latestDesktopRelease.version}`}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                <HardDrive className="w-3.5 h-3.5" />
-                Dữ liệu trên máy
+                <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                Cập nhật v{latestDesktopRelease.version}
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => openArchiveModal(selectedCompanyId)}
+              title="Mở kho tệp hóa đơn đã sắp xếp theo MST - Tên công ty"
+              className="hidden md:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F766E] bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              {desktopMode ? (
+                <HardDrive className="w-3.5 h-3.5" />
+              ) : (
+                <Archive className="w-3.5 h-3.5" />
+              )}
+              {desktopMode ? 'Kho tệp & Dữ liệu' : 'Kho tệp HĐ'}
+            </button>
             <a
               href="/Huong_Dan_Su_Dung_SyncInvoice.docx"
               download="Huong_Dan_Su_Dung_SyncInvoice.docx"
@@ -753,6 +829,7 @@ export default function App() {
                 setSelectedCompanyId(companyId);
                 setActiveSection('purchase');
               }}
+              onOpenCompanyArchive={(companyId) => openArchiveModal(companyId)}
               onSyncCompany={(companyId) => {
                 setSelectedCompanyId(companyId);
                 setActiveSection('sync_center');
@@ -802,6 +879,7 @@ export default function App() {
               onNotify={notify}
               onCompanyInvoicesSynced={reloadCompanyInvoices}
               onSyncedDataCleared={handleSyncedDataCleared}
+              onOpenCompanyArchive={(companyId) => openArchiveModal(companyId)}
             />
           )}
 
@@ -819,6 +897,8 @@ export default function App() {
               uid={uid}
               banners={adminPromoBanners}
               loading={adminPromoLoading}
+              desktopReleases={adminDesktopReleases}
+              releasesLoading={adminReleasesLoading}
               onNotify={notify}
             />
           )}
@@ -865,14 +945,29 @@ export default function App() {
         onInvoiceDeleted={handleInvoiceDeleted}
       />
 
+      <LocalDataModal
+        open={localDataModalOpen}
+        companies={companies}
+        invoices={invoices}
+        initialCompanyId={archiveModalCompanyId}
+        onClose={() => setLocalDataModalOpen(false)}
+        onNotify={notify}
+        onDataRestored={async () => {
+          if (uid) await reloadAllInvoices(uid);
+        }}
+        onOpenUpdateModal={(rel) => {
+          setLatestDesktopRelease(rel);
+          setUpdateModalOpen(true);
+        }}
+      />
+
       {desktopMode && (
-        <LocalDataModal
-          open={localDataModalOpen}
-          onClose={() => setLocalDataModalOpen(false)}
+        <DesktopUpdateModal
+          open={updateModalOpen}
+          release={latestDesktopRelease}
+          currentVersion={currentAppVersion}
+          onClose={() => setUpdateModalOpen(false)}
           onNotify={notify}
-          onDataRestored={async () => {
-            if (uid) await reloadAllInvoices(uid);
-          }}
         />
       )}
 

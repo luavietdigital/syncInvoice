@@ -315,7 +315,7 @@ export function InvoiceTableView({
                 </button>
               </>
             ) : (
-              <span>Nhấp vào một dòng để xem chi tiết hàng hóa, kiểm tra MST hoặc tải XML</span>
+              <span>Nhấp vào một dòng để xem chi tiết hàng hóa, tải XML hoặc tải bản thể hiện từ NCC</span>
             )}
           </div>
 

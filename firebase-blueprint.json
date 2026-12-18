@@ -270,6 +270,23 @@
           "type": "string",
           "maxLength": 500
         },
+        "providerTaxCode": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "providerName": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "providerLookupUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^(|https://.+|http://.+)$"
+        },
+        "providerSecretCode": {
+          "type": "string",
+          "maxLength": 128
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -525,6 +542,77 @@
         }
       },
       "required": ["dataUrl", "fileName", "width", "height", "sizeBytes", "createdBy", "createdAt"]
+    },
+    "DesktopRelease": {
+      "title": "DesktopRelease",
+      "description": "Published Windows Desktop installer release announcement with changelog, HTTPS download URL, and SHA-256 checksum",
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 20,
+          "pattern": "^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}(-[a-zA-Z0-9.\\-]+)?$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "releaseNotes": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "downloadUrl": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 500,
+          "pattern": "^https://.+"
+        },
+        "sha256": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^(|[a-fA-F0-9]{64})$"
+        },
+        "mandatory": {
+          "type": "boolean"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "publishedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "version",
+        "title",
+        "releaseNotes",
+        "downloadUrl",
+        "sha256",
+        "mandatory",
+        "active",
+        "updatedBy",
+        "publishedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -555,6 +643,10 @@
     "/promoBannerAssets/{assetId}": {
       "schema": { "$ref": "#/entities/PromoBannerAsset" },
       "description": "Immutable compressed banner images uploaded by Admin and referenced by promoBanners"
+    },
+    "/desktopReleases/{releaseId}": {
+      "schema": { "$ref": "#/entities/DesktopRelease" },
+      "description": "Published Windows Desktop installer releases with changelog and download link"
     }
   }
 }

@@ -55,6 +55,15 @@ export const FIELD_LIMITS = {
   promoSubtitleMax: 240,
   promoCtaLabelMax: 40,
   promoUrlMax: 500,
+  providerTaxCodeMax: 20,
+  providerNameMax: 150,
+  providerLookupUrlMax: 500,
+  providerSecretCodeMax: 128,
+  releaseVersionMax: 20,
+  releaseTitleMax: 140,
+  releaseNotesMax: 2000,
+  releaseUrlMax: 500,
+  releaseSha256Max: 64,
 } as const;
 
 export const PATTERNS = {
@@ -64,6 +73,10 @@ export const PATTERNS = {
   gdtPasswordCipher: /^(|v1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+)$/,
   promoLinkUrl: /^(|https:\/\/.+|http:\/\/.+|tel:[0-9+.-]+)$/,
   promoImageUrl: /^(|https:\/\/.+|http:\/\/.+|\/[a-zA-Z0-9_.-/]+|asset:\/\/[a-zA-Z0-9_-]+)$/,
+  providerLookupUrl: /^(|https:\/\/.+|http:\/\/.+)$/,
+  releaseVersion: /^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-[a-zA-Z0-9.-]+)?$/,
+  releaseDownloadUrl: /^https:\/\/.+$/,
+  releaseSha256: /^(|[a-fA-F0-9]{64})$/,
 } as const;
 
 export const ADMIN_EMAIL = 'kdcd.viettel.bdh@gmail.com';
@@ -147,6 +160,10 @@ export interface Invoice {
   items: InvoiceItem[];
   source: InvoiceSource;
   accountingNote: string;
+  providerTaxCode?: string;
+  providerName?: string;
+  providerLookupUrl?: string;
+  providerSecretCode?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -192,6 +209,21 @@ export interface PromoBanner {
   active: boolean;
   sortOrder: number;
   updatedBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface DesktopRelease {
+  id: string;
+  version: string;
+  title: string;
+  releaseNotes: string;
+  downloadUrl: string;
+  sha256: string;
+  mandatory: boolean;
+  active: boolean;
+  updatedBy: string;
+  publishedAt?: Timestamp;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -330,4 +362,27 @@ export function clampStr(value: unknown, maxLen: number): string {
 export function sanitizeId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
   return cleaned || `id_${Date.now()}`;
+}
+
+export function compareSemver(a: string, b: string): number {
+  const parse = (ver: string) => {
+    const clean = ver.trim().replace(/^v/i, '');
+    const [core, pre = ''] = clean.split('-', 2);
+    const nums = core.split('.').map((p) => Number.parseInt(p, 10) || 0);
+    return {
+      major: nums[0] || 0,
+      minor: nums[1] || 0,
+      patch: nums[2] || 0,
+      pre,
+    };
+  };
+  const va = parse(a);
+  const vb = parse(b);
+  if (va.major !== vb.major) return va.major > vb.major ? 1 : -1;
+  if (va.minor !== vb.minor) return va.minor > vb.minor ? 1 : -1;
+  if (va.patch !== vb.patch) return va.patch > vb.patch ? 1 : -1;
+  if (!va.pre && vb.pre) return 1;
+  if (va.pre && !vb.pre) return -1;
+  if (va.pre !== vb.pre) return va.pre > vb.pre ? 1 : -1;
+  return 0;
 }

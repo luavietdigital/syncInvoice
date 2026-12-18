@@ -68,6 +68,32 @@ service cloud.firestore {
         && (val == '' || val.matches('^(https://.+|http://.+|/[a-zA-Z0-9_.\\-/]+|asset://[a-zA-Z0-9_\\-]+)$'));
     }
 
+    function isValidWebUrl(val) {
+      return val is string
+        && val.size() <= 500
+        && (val == '' || val.matches('^(https://.+|http://.+)$'));
+    }
+
+    function isValidSemver(val) {
+      return val is string
+        && val.size() >= 5
+        && val.size() <= 20
+        && val.matches('^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}(-[a-zA-Z0-9.\\-]+)?$');
+    }
+
+    function isValidHttpsUrl(val) {
+      return val is string
+        && val.size() >= 10
+        && val.size() <= 500
+        && val.matches('^https://.+');
+    }
+
+    function isValidSha256(val) {
+      return val is string
+        && val.size() <= 64
+        && (val == '' || val.matches('^[a-fA-F0-9]{64}$'));
+    }
+
     function isValidPromoAssetDataUrl(val) {
       return val is string
         && val.size() >= 30
@@ -162,7 +188,8 @@ service cloud.firestore {
           'invoiceStatus', 'cqtStatus', 'cqtCode', 'paymentMethod', 'currency',
           'subtotal', 'vatAmount', 'totalAmount', 'discountAmount', 'feeAmount', 'fees',
           'vatRateSummary', 'accountingStatus', 'riskFlags', 'items', 'source',
-          'accountingNote', 'createdAt', 'updatedAt'
+          'accountingNote', 'providerTaxCode', 'providerName', 'providerLookupUrl',
+          'providerSecretCode', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && (data.ownerId == request.auth.uid || isAdmin())
@@ -195,6 +222,10 @@ service cloud.firestore {
         && isValidInvoiceItems(data.items)
         && data.source in ['gdt_sync', 'xml_import', 'excel_import', 'manual']
         && isValidString(data.accountingNote, 0, 500)
+        && (!('providerTaxCode' in data) || isValidString(data.providerTaxCode, 0, 20))
+        && (!('providerName' in data) || isValidString(data.providerName, 0, 150))
+        && (!('providerLookupUrl' in data) || isValidWebUrl(data.providerLookupUrl))
+        && (!('providerSecretCode' in data) || isValidString(data.providerSecretCode, 0, 128))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -276,6 +307,29 @@ service cloud.firestore {
         && isValidId(data.createdBy)
         && data.createdBy == request.auth.uid
         && data.createdAt is timestamp;
+    }
+
+    function isValidDesktopRelease(data) {
+      return data.keys().hasAll([
+          'version', 'title', 'releaseNotes', 'downloadUrl', 'sha256',
+          'mandatory', 'active', 'updatedBy', 'publishedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'version', 'title', 'releaseNotes', 'downloadUrl', 'sha256',
+          'mandatory', 'active', 'updatedBy', 'publishedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidSemver(data.version)
+        && isValidString(data.title, 2, 140)
+        && isValidString(data.releaseNotes, 1, 2000)
+        && isValidHttpsUrl(data.downloadUrl)
+        && isValidSha256(data.sha256)
+        && data.mandatory is bool
+        && data.active is bool
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.publishedAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // ==================== COLLECTIONS ====================
@@ -394,9 +448,15 @@ service cloud.firestore {
                   'invoiceStatus', 'cqtStatus', 'cqtCode', 'partnerTaxStatus',
                   'riskFlags', 'subtotal', 'vatAmount', 'totalAmount',
                   'discountAmount', 'feeAmount', 'fees',
-                  'vatRateSummary', 'items', 'accountingStatus', 'accountingNote', 'updatedAt'
+                  'vatRateSummary', 'items', 'accountingStatus', 'accountingNote',
+                  'providerTaxCode', 'providerName', 'providerLookupUrl', 'providerSecretCode',
+                  'updatedAt'
                 ])
-              )
+              ) ||
+              // Action 3: Save/enrich e-invoice provider lookup metadata (non-financial fields, allowed even on cancelled)
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'providerTaxCode', 'providerName', 'providerLookupUrl', 'providerSecretCode', 'updatedAt'
+              ])
             )
           )
         );
@@ -466,6 +526,38 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(assetId);
+    }
+
+    // Remote-managed Desktop Release Announcements (public read for active releases only; Admin-only mutations)
+    match /desktopReleases/{releaseId} {
+      allow get: if isValidId(releaseId)
+        && (existing().active == true || isAdmin());
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(releaseId)
+        && isValidDesktopRelease(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().publishedAt == request.time
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(releaseId)
+        && isValidDesktopRelease(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().updatedBy == request.auth.uid
+        && (
+          // Action 1: Admin edits release version, changelog, download link, or status
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'version', 'title', 'releaseNotes', 'downloadUrl', 'sha256',
+            'mandatory', 'active', 'publishedAt', 'updatedBy', 'updatedAt'
+          ]) ||
+          // Action 2: Quick publish / pause toggle
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'active', 'publishedAt', 'updatedBy', 'updatedAt'
+          ])
+        );
+      allow delete: if isAdmin() && isValidId(releaseId);
     }
   }
 }

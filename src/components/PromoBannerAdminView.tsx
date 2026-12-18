@@ -7,6 +7,7 @@ import {
   Loader2,
   Pencil,
   Plus,
+  Rocket,
   Sparkles,
   Trash2,
   Type,
@@ -31,16 +32,20 @@ import {
   FIELD_LIMITS,
   PATTERNS,
   PROMO_SERVICE_LABELS,
+  type DesktopRelease,
   type PromoBanner,
   type PromoDisplayMode,
   type PromoServiceCategory,
 } from '../types';
+import { DesktopReleaseManager } from './DesktopReleaseManager';
 import { PromoBannerBar } from './PromoBannerBar';
 
 interface PromoBannerAdminViewProps {
   uid: string;
   banners: PromoBanner[];
   loading: boolean;
+  desktopReleases?: DesktopRelease[];
+  releasesLoading?: boolean;
   onNotify: (msg: string) => void;
 }
 
@@ -83,8 +88,11 @@ export function PromoBannerAdminView({
   uid,
   banners,
   loading,
+  desktopReleases = [],
+  releasesLoading = false,
   onNotify,
 }: PromoBannerAdminViewProps) {
+  const [adminTab, setAdminTab] = useState<'banners' | 'releases'>('banners');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [initialEditingImageUrl, setInitialEditingImageUrl] = useState('');
@@ -375,6 +383,47 @@ export function PromoBannerAdminView({
 
   return (
     <div className="space-y-6">
+      {/* Top Admin Switcher */}
+      <div className="bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex p-1 bg-slate-100 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setAdminTab('banners')}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              adminTab === 'banners'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Quản trị Banner dịch vụ ({banners.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminTab('releases')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              adminTab === 'releases'
+                ? 'bg-white text-[#0F766E] shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Rocket className="w-3.5 h-3.5" />
+            Phát hành cập nhật Desktop (.exe) ({desktopReleases.length})
+          </button>
+        </div>
+        <span className="text-xs text-slate-500 px-2">
+          Chỉ tài khoản quản trị (<span className="font-mono">kdcd.viettel.bdh@gmail.com</span>) mới truy cập được mục này
+        </span>
+      </div>
+
+      {adminTab === 'releases' ? (
+        <DesktopReleaseManager
+          uid={uid}
+          releases={desktopReleases}
+          loading={releasesLoading}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       {/* Top KPI Strip */}
       <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
         <div className="p-4">
@@ -975,6 +1024,8 @@ export function PromoBannerAdminView({
             </form>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

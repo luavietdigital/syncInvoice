@@ -1,27 +1,42 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
   Calculator,
+  Check,
   CheckCircle2,
   CloudDownload,
+  Copy,
   Download,
+  ExternalLink,
+  FileDown,
   FileUp,
+  FolderOpen,
   Loader2,
+  Pencil,
   Printer,
   SearchCheck,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  getDesktopBridge,
+  isDesktopLocalMode,
+  saveOriginalXmlToArchive,
+} from '../desktopMode';
+import {
   deleteInvoice,
   getApiAuthHeaders,
   updateInvoiceAccounting,
   updateInvoiceDetailEnrichment,
+  updateInvoiceProviderInfo,
 } from '../firebase';
 import { parseApiJson } from '../utils/apiResponse';
+import { ARCHIVE_ROOT_DIRNAME, getInvoiceArchiveLocation } from '../utils/invoiceArchiveLayout';
 import {
   ACCOUNTING_STATUS_LABELS,
   CQT_STATUS_LABELS,
+  FIELD_LIMITS,
   INVOICE_STATUS_LABELS,
   PARTNER_TAX_STATUS_LABELS,
   PATTERNS,
@@ -31,6 +46,13 @@ import {
   type Invoice,
   type PartnerTaxStatus,
 } from '../types';
+import {
+  buildPrefilledProviderLookupUrl,
+  findProviderByTaxCode,
+  findProviderByUrlOrText,
+  KNOWN_EINVOICE_PROVIDERS,
+  normalizeWebHttpUrl,
+} from '../utils/einvoiceProvider';
 import { formatDateVN, formatNumberVN, formatVnd, roundMoney } from '../utils/formatters';
 import {
   computeRiskFlags,
@@ -39,7 +61,10 @@ import {
   parseVietnameseXmlInvoice,
   recomputeInvoiceFromLocalItems,
 } from '../utils/invoiceParser';
-import { InvoicePrintPreviewModal } from './InvoicePrintPreviewModal';
+import {
+  InvoicePrintPreviewModal,
+  type ProviderFeedbackNotice,
+} from './InvoicePrintPreviewModal';
 
 interface InvoiceDetailDrawerProps {
   invoice: Invoice | null;
@@ -72,6 +97,21 @@ export function InvoiceDetailDrawer({
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
   const [fetchingDetail, setFetchingDetail] = useState(false);
   const [detailNotice, setDetailNotice] = useState<string | null>(null);
+  const [downloadingProvider, setDownloadingProvider] = useState(false);
+  const [providerNotice, setProviderNotice] = useState<
+    (ProviderFeedbackNotice & {
+      secretCode?: string;
+      sellerTaxCode?: string;
+      archivedRelPath?: string | null;
+    }) | null
+  >(null);
+  const [editingProvider, setEditingProvider] = useState(false);
+  const [savingProvider, setSavingProvider] = useState(false);
+  const [draftProviderTaxCode, setDraftProviderTaxCode] = useState('');
+  const [draftProviderName, setDraftProviderName] = useState('');
+  const [draftLookupUrl, setDraftLookupUrl] = useState('');
+  const [draftSecretCode, setDraftSecretCode] = useState('');
+  const [copiedField, setCopiedField] = useState<'secret' | 'mst' | null>(null);
   const xmlFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -83,6 +123,13 @@ export function InvoiceDetailDrawer({
     setConfirmDelete(false);
     setPrintPreviewOpen(false);
     setDetailNotice(null);
+    setProviderNotice(null);
+    setEditingProvider(false);
+    setDraftProviderTaxCode(invoice.providerTaxCode || '');
+    setDraftProviderName(invoice.providerName || '');
+    setDraftLookupUrl(invoice.providerLookupUrl || '');
+    setDraftSecretCode(invoice.providerSecretCode || '');
+    setCopiedField(null);
   }, [invoice]);
 
   if (!invoice) return null;
@@ -221,6 +268,231 @@ export function InvoiceDetailDrawer({
     }
   }
 
+  function downloadProviderBlobFile(
+    fileName: string,
+    mimeType: string,
+    payload: string,
+    isBase64: boolean
+  ) {
+    let blob: Blob;
+    if (isBase64) {
+      const binary = atob(payload);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      blob = new Blob([bytes], { type: mimeType || 'application/pdf' });
+    } else {
+      blob = new Blob([payload], { type: mimeType || 'text/html;charset=utf-8' });
+    }
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  }
+
+  async function handleCopyText(value: string, label: string, field: 'secret' | 'mst') {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      onNotify(`Đã sao chép ${label}.`);
+      window.setTimeout(() => {
+        setCopiedField((prev) => (prev === field ? null : prev));
+      }, 2000);
+    } catch {
+      onNotify(`Không thể tự sao chép ${label}, bạn hãy chọn và copy trực tiếp.`);
+    }
+  }
+
+  async function handleSaveProviderInfo() {
+    const cleanUrl = draftLookupUrl.trim() ? normalizeWebHttpUrl(draftLookupUrl) : '';
+    if (draftLookupUrl.trim() && !cleanUrl) {
+      setProviderNotice({
+        type: 'error',
+        message: 'Link tra cứu phải bắt đầu bằng https:// hoặc http:// và không chứa ký tự không hợp lệ.',
+      });
+      return;
+    }
+    const cleanTax = draftProviderTaxCode.replace(/[^0-9-]/g, '').slice(0, FIELD_LIMITS.providerTaxCodeMax);
+    const matchedKnown =
+      findProviderByTaxCode(cleanTax) ||
+      findProviderByUrlOrText(cleanUrl) ||
+      findProviderByUrlOrText(draftProviderName);
+
+    const updates = {
+      providerTaxCode: cleanTax || matchedKnown?.taxCode || '',
+      providerName: (draftProviderName.trim() || matchedKnown?.name || '').slice(
+        0,
+        FIELD_LIMITS.providerNameMax
+      ),
+      providerLookupUrl: cleanUrl || matchedKnown?.defaultLookupUrl || '',
+      providerSecretCode: draftSecretCode.trim().slice(0, FIELD_LIMITS.providerSecretCodeMax),
+    };
+
+    setSavingProvider(true);
+    setProviderNotice(null);
+    try {
+      await updateInvoiceProviderInfo(activeInvoice.id, updates);
+      onInvoiceUpdated?.({
+        ...activeInvoice,
+        ...updates,
+      });
+      setEditingProvider(false);
+      onNotify('Đã lưu thông tin tra cứu nhà cung cấp hóa đơn điện tử.');
+    } catch (err) {
+      setProviderNotice({
+        type: 'error',
+        message:
+          err instanceof Error ? err.message : 'Không thể lưu thông tin nhà cung cấp lúc này.',
+      });
+    } finally {
+      setSavingProvider(false);
+    }
+  }
+
+  async function handleDownloadFromProvider() {
+    const sellerTaxCode =
+      activeInvoice.direction === 'purchase'
+        ? activeInvoice.partnerTaxCode
+        : activeInvoice.companyTaxCode;
+
+    if (
+      !activeInvoice.providerLookupUrl &&
+      !activeInvoice.providerSecretCode &&
+      !activeInvoice.providerTaxCode &&
+      !activeInvoice.providerName
+    ) {
+      setEditingProvider(true);
+      setProviderNotice({
+        type: 'info',
+        message:
+          'Hóa đơn đồng bộ tóm tắt chưa có Link tra cứu / Mã bí mật. Hãy bấm "Nạp XML gốc" hoặc nhập thông tin bên dưới để tải bản thể hiện từ nhà cung cấp.',
+      });
+      return;
+    }
+
+    setDownloadingProvider(true);
+    setProviderNotice(null);
+    try {
+      const authHeaders = await getApiAuthHeaders();
+      const res = await fetch('/api/provider/fetch-representation', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify({
+          invoiceId: activeInvoice.id,
+          lookupUrl: activeInvoice.providerLookupUrl || '',
+          secretCode: activeInvoice.providerSecretCode || '',
+          providerTaxCode: activeInvoice.providerTaxCode || '',
+          providerName: activeInvoice.providerName || '',
+          sellerTaxCode: sellerTaxCode || '',
+          invoiceNumber: activeInvoice.invoiceNumber,
+          serialNumber: activeInvoice.serialNumber,
+          templateCode: activeInvoice.templateCode,
+        }),
+      });
+
+      const data = await parseApiJson<{
+        status?: 'file' | 'html_viewer' | 'portal_required';
+        fileName?: string;
+        mimeType?: string;
+        base64?: string;
+        html?: string;
+        portalUrl?: string;
+        providerName?: string;
+        secretCode?: string;
+        sellerTaxCode?: string;
+        archivedRelPath?: string | null;
+        message?: string;
+      }>(res, 'Không thể kết nối cổng nhà cung cấp hóa đơn điện tử lúc này');
+
+      if (!res.ok) {
+        setProviderNotice({
+          type: 'error',
+          message: data.error || 'Không thể tải bản thể hiện từ cổng nhà cung cấp.',
+        });
+        return;
+      }
+
+      if (data.status === 'file' && data.base64) {
+        const fileName =
+          data.fileName ||
+          `BanTheHien_${activeInvoice.serialNumber}_${activeInvoice.invoiceNumber}.pdf`;
+        downloadProviderBlobFile(
+          fileName,
+          data.mimeType || 'application/pdf',
+          data.base64,
+          true
+        );
+        const savedSuffix = data.archivedRelPath
+          ? ' Đã lưu tự động vào thư mục hồ sơ công ty.'
+          : '';
+        const msg = `Đã tải xuống bản thể hiện gốc (${fileName}) từ ${
+          data.providerName || activeInvoice.providerName || 'nhà cung cấp HĐĐT'
+        }.${savedSuffix}`;
+        setProviderNotice({
+          type: 'info',
+          message: msg,
+          portalUrl: data.portalUrl,
+          archivedRelPath: data.archivedRelPath || null,
+        });
+        onNotify(msg);
+        return;
+      }
+
+      if (data.status === 'html_viewer' && data.html) {
+        const fileName =
+          data.fileName ||
+          `BanTheHien_NCC_${activeInvoice.serialNumber}_${activeInvoice.invoiceNumber}.html`;
+        downloadProviderBlobFile(fileName, 'text/html;charset=utf-8', data.html, false);
+        const savedSuffix = data.archivedRelPath
+          ? ' Đã lưu tự động vào thư mục hồ sơ công ty.'
+          : '';
+        const msg = `Đã tải xuống bản thể hiện HTML gốc (${fileName}) từ ${
+          data.providerName || activeInvoice.providerName || 'nhà cung cấp HĐĐT'
+        }.${savedSuffix}`;
+        setProviderNotice({
+          type: 'info',
+          message: msg,
+          portalUrl: data.portalUrl,
+          archivedRelPath: data.archivedRelPath || null,
+        });
+        onNotify(msg);
+        return;
+      }
+
+      setProviderNotice({
+        type: 'portal',
+        message:
+          data.message ||
+          'Cổng tra cứu của nhà cung cấp yêu cầu xác nhận Captcha trực tiếp. Hãy mở cổng tra cứu và dán Mã bí mật.',
+        portalUrl:
+          data.portalUrl ||
+          buildPrefilledProviderLookupUrl(activeInvoice) ||
+          activeInvoice.providerLookupUrl,
+        secretCode: data.secretCode || activeInvoice.providerSecretCode,
+        sellerTaxCode: data.sellerTaxCode || sellerTaxCode,
+      });
+    } catch (err) {
+      setProviderNotice({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Không thể tải bản thể hiện từ cổng nhà cung cấp.',
+      });
+    } finally {
+      setDownloadingProvider(false);
+    }
+  }
+
   async function handleUploadXmlDetail(files: FileList | null) {
     const file = files?.[0];
     if (!file) return;
@@ -264,6 +536,10 @@ export function InvoiceDetailDrawer({
         fees: parsed.fees || [],
         items: parsed.items.length > 0 ? parsed.items : activeInvoice.items,
         cqtCode: parsed.cqtCode || activeInvoice.cqtCode,
+        providerTaxCode: parsed.providerTaxCode || activeInvoice.providerTaxCode || '',
+        providerName: parsed.providerName || activeInvoice.providerName || '',
+        providerLookupUrl: parsed.providerLookupUrl || activeInvoice.providerLookupUrl || '',
+        providerSecretCode: parsed.providerSecretCode || activeInvoice.providerSecretCode || '',
         riskFlags: computeRiskFlags(
           {
             ...activeInvoice,
@@ -278,12 +554,21 @@ export function InvoiceDetailDrawer({
         ),
       };
       await updateInvoiceDetailEnrichment(activeInvoice.id, patch);
+      if (isDesktopLocalMode()) {
+        void saveOriginalXmlToArchive(activeInvoice.id, xmlText).catch(() => {});
+      }
+      setDraftProviderTaxCode(patch.providerTaxCode);
+      setDraftProviderName(patch.providerName);
+      setDraftLookupUrl(patch.providerLookupUrl);
+      setDraftSecretCode(patch.providerSecretCode);
       onInvoiceUpdated?.({
         ...activeInvoice,
         ...patch,
       });
       onNotify(
-        `Đã cập nhật chi tiết từ XML gốc (${patch.items.length} dòng hàng, ${patch.fees.length} khoản phí/lệ phí).`
+        `Đã cập nhật chi tiết từ XML gốc (${patch.items.length} dòng hàng, ${patch.fees.length} khoản phí/lệ phí${
+          patch.providerLookupUrl || patch.providerSecretCode ? ', kèm thông tin tra cứu NCC' : ''
+        }).`
       );
     } catch (err) {
       setDetailNotice(err instanceof Error ? err.message : 'Không thể đọc tệp XML gốc.');
@@ -461,6 +746,356 @@ export function InvoiceDetailDrawer({
               </p>
             )}
           </div>
+
+          {/* E-Invoice Service Provider & Original Representation Download Block */}
+          {(() => {
+            const sellerMst =
+              activeInvoice.direction === 'purchase'
+                ? activeInvoice.partnerTaxCode
+                : activeInvoice.companyTaxCode;
+            const resolvedKnown =
+              findProviderByTaxCode(activeInvoice.providerTaxCode) ||
+              findProviderByUrlOrText(activeInvoice.providerLookupUrl) ||
+              findProviderByUrlOrText(activeInvoice.providerName);
+            const displayProviderName =
+              activeInvoice.providerName || resolvedKnown?.name || '';
+            const prefilledPortalUrl = normalizeWebHttpUrl(
+              buildPrefilledProviderLookupUrl(activeInvoice)
+            );
+            const hasProviderMeta = Boolean(
+              displayProviderName ||
+                activeInvoice.providerTaxCode ||
+                prefilledPortalUrl ||
+                activeInvoice.providerSecretCode
+            );
+
+            return (
+              <div className="space-y-3 pb-5 border-b border-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-slate-500" />
+                    <h3 className="text-xs font-semibold text-slate-500">
+                      Nhà cung cấp HĐĐT &amp; Bản thể hiện gốc
+                    </h3>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingProvider((prev) => !prev)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      {editingProvider
+                        ? 'Đóng sửa'
+                        : hasProviderMeta
+                        ? 'Sửa thông tin tra cứu'
+                        : 'Nhập link / mã tra cứu'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadFromProvider()}
+                      disabled={downloadingProvider}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-white bg-[#0F766E] hover:bg-[#115E59] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      {downloadingProvider ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FileDown className="w-3.5 h-3.5" />
+                      )}
+                      Tải bản thể hiện từ NCC
+                    </button>
+                  </div>
+                </div>
+
+                {!editingProvider && hasProviderMeta && (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2 text-xs">
+                    {(displayProviderName || activeInvoice.providerTaxCode) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-slate-500">Đơn vị giải pháp (NCC):</span>
+                        <span className="font-medium text-slate-900 text-right">
+                          {displayProviderName || 'Chưa rõ tên NCC'}
+                          {activeInvoice.providerTaxCode && (
+                            <span className="font-mono text-slate-500 ml-1.5">
+                              ({activeInvoice.providerTaxCode})
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    )}
+
+                    {prefilledPortalUrl && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-slate-500">Link tra cứu:</span>
+                        <a
+                          href={prefilledPortalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-mono text-[#0F766E] hover:underline break-all text-right"
+                        >
+                          <span className="truncate max-w-[320px]">{prefilledPortalUrl}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                      </div>
+                    )}
+
+                    {activeInvoice.providerSecretCode && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-slate-500">Mã bí mật / tra cứu:</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-semibold text-slate-900 bg-white border border-slate-200 px-2 py-0.5 rounded">
+                            {activeInvoice.providerSecretCode}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyText(
+                                activeInvoice.providerSecretCode || '',
+                                'Mã bí mật / tra cứu',
+                                'secret'
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded"
+                            title="Sao chép Mã bí mật"
+                          >
+                            {copiedField === 'secret' ? (
+                              <Check className="w-3 h-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            Copy
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {sellerMst && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-slate-500">MST người bán (tra cứu NCC):</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-slate-800">{sellerMst}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyText(sellerMst, 'MST người bán', 'mst')
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded"
+                          >
+                            {copiedField === 'mst' ? (
+                              <Check className="w-3 h-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            Copy
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!editingProvider && !hasProviderMeta && (
+                  <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5">
+                    Chưa có Link tra cứu và Mã bí mật từ tệp XML của nhà cung cấp (MISA meInvoice, Viettel S-Invoice, VNPT-Invoice,...). Bạn có thể bấm{' '}
+                    <span className="font-medium text-slate-700">Tải chi tiết hàng &amp; phí từ GDT</span>,{' '}
+                    <span className="font-medium text-slate-700">Nạp XML gốc</span> hoặc bấm{' '}
+                    <span className="font-medium text-slate-700">Nhập link / mã tra cứu</span> để lưu.
+                  </p>
+                )}
+
+                {editingProvider && (
+                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-3 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Chọn nhanh NCC phổ biến
+                        </label>
+                        <select
+                          value={
+                            KNOWN_EINVOICE_PROVIDERS.find(
+                              (p) => p.taxCode === draftProviderTaxCode
+                            )?.taxCode || ''
+                          }
+                          onChange={(e) => {
+                            const selected = findProviderByTaxCode(e.target.value);
+                            if (selected) {
+                              setDraftProviderTaxCode(selected.taxCode);
+                              setDraftProviderName(selected.name);
+                              if (!draftLookupUrl.trim()) {
+                                setDraftLookupUrl(selected.defaultLookupUrl);
+                              }
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25"
+                        >
+                          <option value="">-- Chọn nhà cung cấp hoặc nhập tay --</option>
+                          {KNOWN_EINVOICE_PROVIDERS.map((p) => (
+                            <option key={p.taxCode} value={p.taxCode}>
+                              {p.shortName} ({p.taxCode})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          MST tổ chức cung cấp giải pháp
+                        </label>
+                        <input
+                          type="text"
+                          value={draftProviderTaxCode}
+                          onChange={(e) => setDraftProviderTaxCode(e.target.value)}
+                          maxLength={FIELD_LIMITS.providerTaxCodeMax}
+                          placeholder="Ví dụ: 0101243150 (MISA)"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Tên nhà cung cấp HĐĐT
+                        </label>
+                        <input
+                          type="text"
+                          value={draftProviderName}
+                          onChange={(e) => setDraftProviderName(e.target.value)}
+                          maxLength={FIELD_LIMITS.providerNameMax}
+                          placeholder="MISA meInvoice / Viettel S-Invoice..."
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Mã bí mật / Mã tra cứu
+                        </label>
+                        <input
+                          type="text"
+                          value={draftSecretCode}
+                          onChange={(e) => setDraftSecretCode(e.target.value)}
+                          maxLength={FIELD_LIMITS.providerSecretCodeMax}
+                          placeholder="Mã trong <TTKhac> của XML"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">
+                        Link tra cứu hóa đơn (URL)
+                      </label>
+                      <input
+                        type="url"
+                        value={draftLookupUrl}
+                        onChange={(e) => setDraftLookupUrl(e.target.value)}
+                        maxLength={FIELD_LIMITS.providerLookupUrlMax}
+                        placeholder="https://www.meinvoice.vn/tra-cuu/ hoặc cổng tra cứu trên XML"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingProvider(false)}
+                        className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200/60 rounded-md"
+                      >
+                        Hủy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveProviderInfo()}
+                        disabled={savingProvider}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#0F766E] hover:bg-[#115E59] rounded-md disabled:opacity-50"
+                      >
+                        {savingProvider && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        Lưu thông tin tra cứu
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {providerNotice && (
+                  <div
+                    className={`p-3 rounded-lg border text-xs space-y-2 ${
+                      providerNotice.type === 'error'
+                        ? 'bg-red-50 border-red-200 text-red-800'
+                        : providerNotice.type === 'portal'
+                        ? 'bg-indigo-50 border-indigo-200 text-indigo-950'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    }`}
+                  >
+                    <div>{providerNotice.message}</div>
+                    {providerNotice.archivedRelPath &&
+                      getDesktopBridge()?.openArchiveItem && (
+                        <div className="pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void getDesktopBridge()?.openArchiveItem?.(
+                                providerNotice.archivedRelPath || '',
+                                true
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-emerald-900 bg-white border border-emerald-300 hover:bg-emerald-100 rounded-md"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            Mở vị trí tệp trong thư mục
+                          </button>
+                        </div>
+                      )}
+                    {providerNotice.type === 'portal' && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        {providerNotice.portalUrl && normalizeWebHttpUrl(providerNotice.portalUrl) && (
+                          <a
+                            href={normalizeWebHttpUrl(providerNotice.portalUrl)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-md transition-colors whitespace-nowrap"
+                          >
+                            Mở cổng tra cứu NCC
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                        {providerNotice.secretCode && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyText(
+                                providerNotice.secretCode || '',
+                                'Mã bí mật / tra cứu',
+                                'secret'
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-indigo-900 bg-white border border-indigo-200 hover:bg-indigo-100 rounded-md"
+                          >
+                            <Copy className="w-3 h-3" />
+                            Copy Mã: <span className="font-mono">{providerNotice.secretCode}</span>
+                          </button>
+                        )}
+                        {providerNotice.sellerTaxCode && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyText(
+                                providerNotice.sellerTaxCode || '',
+                                'MST người bán',
+                                'mst'
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-indigo-900 bg-white border border-indigo-200 hover:bg-indigo-100 rounded-md"
+                          >
+                            <Copy className="w-3 h-3" />
+                            Copy MST bán:{' '}
+                            <span className="font-mono">{providerNotice.sellerTaxCode}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Line Items Table */}
           <div>
@@ -799,8 +1434,8 @@ export function InvoiceDetailDrawer({
         </div>
 
         {/* Drawer Footer Actions */}
-        <div className="flex items-center justify-between gap-3 px-6 py-3.5 border-t border-slate-200 bg-slate-50">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-3.5 border-t border-slate-200 bg-slate-50">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => downloadInvoiceXml(activeInvoice)}
@@ -817,6 +1452,53 @@ export function InvoiceDetailDrawer({
               <Printer className="w-3.5 h-3.5" />
               In bản thể hiện
             </button>
+            {(activeInvoice.providerLookupUrl ||
+              activeInvoice.providerSecretCode ||
+              activeInvoice.providerTaxCode ||
+              activeInvoice.providerName) && (
+              <button
+                type="button"
+                onClick={() => void handleDownloadFromProvider()}
+                disabled={downloadingProvider}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                {downloadingProvider ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="w-3.5 h-3.5" />
+                )}
+                Tải từ NCC
+              </button>
+            )}
+            {isDesktopLocalMode() && getDesktopBridge()?.openArchiveItem && (
+              <button
+                type="button"
+                onClick={() => {
+                  const loc = getInvoiceArchiveLocation(
+                    activeInvoice,
+                    company?.name || activeInvoice.companyName
+                  );
+                  const bridge = getDesktopBridge();
+                  void bridge
+                    ?.openArchiveItem?.(
+                      `${ARCHIVE_ROOT_DIRNAME}/${loc.relativeHtmlPath}`,
+                      true
+                    )
+                    .then((opened) => {
+                      if (!opened) {
+                        void bridge?.openDataFolder?.(
+                          `${ARCHIVE_ROOT_DIRNAME}/${loc.relativeFolderPath}`
+                        );
+                      }
+                    });
+                }}
+                title="Mở thư mục chứa tệp XML / bản thể hiện của hóa đơn này trên máy"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F766E] bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                Vị trí lưu
+              </button>
+            )}
           </div>
           <button
             type="button"
@@ -835,6 +1517,9 @@ export function InvoiceDetailDrawer({
           onNotify={onNotify}
           onRefreshDetailFromGdt={() => void handleFetchDetailFromGdt()}
           refreshingDetail={fetchingDetail}
+          onDownloadFromProvider={() => void handleDownloadFromProvider()}
+          downloadingFromProvider={downloadingProvider}
+          providerFeedback={providerNotice}
         />
       )}
     </div>

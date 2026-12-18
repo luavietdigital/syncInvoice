@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   Building2,
   Edit3,
   FolderOpen,
@@ -22,6 +23,7 @@ interface CompaniesViewProps {
   onAddCompany: () => void;
   onEditCompany: (company: Company) => void;
   onOpenCompanyWorkspace: (companyId: string) => void;
+  onOpenCompanyArchive?: (companyId: string) => void;
   onSyncCompany: (companyId: string) => void;
   onCompanyDeleted: (companyId: string, deletedSyncedData: boolean) => void;
   onNotify: (msg: string) => void;
@@ -35,6 +37,7 @@ export function CompaniesView({
   onAddCompany,
   onEditCompany,
   onOpenCompanyWorkspace,
+  onOpenCompanyArchive,
   onSyncCompany,
   onCompanyDeleted,
   onNotify,
@@ -298,6 +301,16 @@ export function CompaniesView({
                           >
                             <FolderOpen className="w-4 h-4" />
                           </button>
+                          {onOpenCompanyArchive && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenCompanyArchive(co.id)}
+                              title="Kho tệp hóa đơn (MST - Tên công ty)"
+                              className="p-1.5 text-slate-600 hover:text-[#0F766E] hover:bg-slate-100 rounded-md transition-colors"
+                            >
+                              <Archive className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onSyncCompany(co.id)}

@@ -2,12 +2,18 @@ import crypto from 'crypto';
 import dns from 'dns';
 import express from 'express';
 import fs from 'fs';
-import type http from 'http';
-import type { AddressInfo } from 'net';
+import http from 'http';
+import net, { type AddressInfo } from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { LocalDatabase } from './localDb.ts';
+import {
+  buildPrefilledProviderLookupUrl,
+  findProviderByTaxCode,
+  findProviderByUrlOrText,
+  normalizeWebHttpUrl,
+} from './src/utils/einvoiceProvider.ts';
 
 dotenv.config();
 try {
@@ -452,6 +458,119 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
         });
       }
     });
+
+    app.get('/api/local/archive/list', requireFirebaseAuth, (req, res) => {
+      try {
+        const companyFolder =
+          typeof req.query?.companyFolder === 'string' ? req.query.companyFolder : undefined;
+        const year = typeof req.query?.year === 'string' ? req.query.year : undefined;
+        const month = typeof req.query?.month === 'string' ? req.query.month : undefined;
+        const direction =
+          typeof req.query?.direction === 'string' ? req.query.direction : undefined;
+        const ext = typeof req.query?.ext === 'string' ? req.query.ext : undefined;
+        const search = typeof req.query?.search === 'string' ? req.query.search : undefined;
+        res.json(
+          localDb.listArchivedFiles({
+            companyFolder,
+            year,
+            month,
+            direction,
+            ext,
+            search,
+          })
+        );
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Không thể đọc danh sách tệp lưu trữ.',
+        });
+      }
+    });
+
+    app.post('/api/local/archive/rebuild', requireFirebaseAuth, (_req, res) => {
+      try {
+        res.json(localDb.rebuildAllArchiveFiles());
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Không thể đồng bộ lại kho tệp hóa đơn.',
+        });
+      }
+    });
+
+    app.get('/api/local/archive/company-folder', requireFirebaseAuth, (req, res) => {
+      try {
+        const companyId =
+          typeof req.query?.companyId === 'string' ? req.query.companyId.trim() : '';
+        if (!companyId) {
+          res.status(400).json({ error: 'Thiếu mã công ty (companyId).' });
+          return;
+        }
+        const relativePath = localDb.getCompanyArchiveRelativeFolder(companyId);
+        if (!relativePath) {
+          res.status(404).json({ error: 'Không tìm thấy doanh nghiệp.' });
+          return;
+        }
+        res.json({ relativePath });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Không thể xác định thư mục công ty.',
+        });
+      }
+    });
+
+    app.get('/api/local/archive/file', requireFirebaseAuth, (req, res) => {
+      try {
+        const rawPath = typeof req.query?.path === 'string' ? req.query.path : '';
+        if (!rawPath.trim()) {
+          res.status(400).json({ error: 'Thiếu đường dẫn tệp cần tải.' });
+          return;
+        }
+        const fileData = localDb.readArchivedFile(rawPath);
+        const contentTypes: Record<string, string> = {
+          xml: 'application/xml; charset=utf-8',
+          html: 'text/html; charset=utf-8',
+          pdf: 'application/pdf',
+          zip: 'application/zip',
+        };
+        const safeAsciiName = fileData.fileName.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '_');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Type', contentTypes[fileData.ext] || 'application/octet-stream');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(fileData.fileName)}`
+        );
+        res.send(fileData.buffer);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Không thể đọc tệp hóa đơn.',
+        });
+      }
+    });
+
+    app.post('/api/local/archive/save-xml', requireFirebaseAuth, (req, res) => {
+      try {
+        const invoiceId =
+          typeof req.body?.invoiceId === 'string' ? req.body.invoiceId.trim() : '';
+        const xmlText = typeof req.body?.xmlText === 'string' ? req.body.xmlText : '';
+        if (!invoiceId || !xmlText) {
+          res.status(400).json({ error: 'Thiếu mã hóa đơn hoặc nội dung XML.' });
+          return;
+        }
+        if (Buffer.byteLength(xmlText, 'utf8') > 5 * 1024 * 1024) {
+          res.status(400).json({ error: 'Tệp XML vượt quá giới hạn 5 MB.' });
+          return;
+        }
+        const savedRelPath = localDb.saveOriginalXmlForInvoice(invoiceId, xmlText);
+        if (!savedRelPath) {
+          res.status(404).json({ error: 'Không tìm thấy hóa đơn để lưu XML.' });
+          return;
+        }
+        res.json({ ok: true, relativePath: savedRelPath });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Không thể lưu tệp XML vào kho lưu trữ.',
+        });
+      }
+    });
   }
 
   // Strictly allowlisted Vietnamese Taxpayer Lookup (VietQR Business Registry)
@@ -603,6 +722,240 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
 
   function sleepMs(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  class UnsafeProviderUrlError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = 'UnsafeProviderUrlError';
+    }
+  }
+
+  function isBlockedIpv4Tuple(a: number, b: number, c: number, _d: number): boolean {
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a === 198 && b === 51 && c === 100) return true;
+    if (a === 203 && b === 0 && c === 113) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+
+  function isBlockedIpAddress(rawIp: string): boolean {
+    const ip = rawIp.split('%')[0].trim().toLowerCase();
+    if (!ip) return true;
+    if (net.isIPv4(ip)) {
+      const parts = ip.split('.').map(Number);
+      return parts.length !== 4 || isBlockedIpv4Tuple(parts[0], parts[1], parts[2], parts[3]);
+    }
+    if (net.isIPv6(ip)) {
+      if (ip === '::' || ip === '::1') return true;
+      const mappedMatch = ip.match(/^::ffff:([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)$/);
+      if (mappedMatch) {
+        return isBlockedIpAddress(mappedMatch[1]);
+      }
+      const mappedHex = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+      if (mappedHex) {
+        const hi = parseInt(mappedHex[1], 16);
+        const lo = parseInt(mappedHex[2], 16);
+        return isBlockedIpv4Tuple((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff);
+      }
+      if (ip.startsWith('fc') || ip.startsWith('fd')) return true;
+      if (
+        ip.startsWith('fe8') ||
+        ip.startsWith('fe9') ||
+        ip.startsWith('fea') ||
+        ip.startsWith('feb')
+      ) {
+        return true;
+      }
+      if (ip.startsWith('ff') || ip.startsWith('100:')) return true;
+      return false;
+    }
+    return true;
+  }
+
+  async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new UnsafeProviderUrlError('Đường dẫn tra cứu không hợp lệ.');
+    }
+
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new UnsafeProviderUrlError('Chỉ hỗ trợ giao thức HTTP hoặc HTTPS cho đường dẫn tra cứu.');
+    }
+    if (parsed.username || parsed.password) {
+      throw new UnsafeProviderUrlError('Đường dẫn tra cứu không được chứa thông tin đăng nhập.');
+    }
+    if (parsed.port && parsed.port !== '80' && parsed.port !== '443') {
+      throw new UnsafeProviderUrlError('Cổng kết nối trong đường dẫn tra cứu không được hỗ trợ.');
+    }
+
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (
+      !hostname ||
+      hostname.length > 253 ||
+      !hostname.includes('.') ||
+      net.isIP(hostname) !== 0 ||
+      hostname === 'localhost' ||
+      hostname.endsWith('.localhost') ||
+      hostname.endsWith('.local') ||
+      hostname.endsWith('.internal') ||
+      hostname.endsWith('.localdomain') ||
+      hostname.endsWith('.lan') ||
+      hostname.endsWith('.home') ||
+      hostname.endsWith('.corp') ||
+      hostname.endsWith('.arpa')
+    ) {
+      throw new UnsafeProviderUrlError(
+        'Đường dẫn tra cứu không hợp lệ hoặc trỏ tới địa chỉ nội bộ bị chặn.'
+      );
+    }
+
+    const resolved = await dns.promises
+      .lookup(hostname, { all: true })
+      .catch(() => [] as dns.LookupAddress[]);
+    if (!Array.isArray(resolved) || resolved.length === 0) {
+      throw new Error(`DNS lookup failed for ${hostname}`);
+    }
+    for (const entry of resolved) {
+      if (isBlockedIpAddress(entry.address)) {
+        throw new UnsafeProviderUrlError(
+          'Đường dẫn tra cứu trỏ tới dải địa chỉ mạng nội bộ không được phép truy cập.'
+        );
+      }
+    }
+    return parsed;
+  }
+
+  async function safeFetchWithRedirects(
+    initialUrl: string,
+    timeoutMs = 12000
+  ): Promise<{ response: globalThis.Response; finalUrl: string }> {
+    let currentUrl = initialUrl;
+    for (let hop = 0; hop < 4; hop += 1) {
+      const safeParsed = await assertSafePublicUrl(currentUrl);
+      const response = await upstreamFetch(safeParsed.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'application/pdf,application/zip,text/html,application/xhtml+xml,*/*;q=0.8',
+          'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8',
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        if (!location) {
+          throw new Error('Redirect without Location header');
+        }
+        currentUrl = new URL(location, safeParsed.toString()).toString();
+        continue;
+      }
+
+      return { response, finalUrl: safeParsed.toString() };
+    }
+    throw new Error('Too many redirects from provider portal');
+  }
+
+  async function readBoundedResponseBuffer(
+    response: globalThis.Response,
+    maxBytes = 10 * 1024 * 1024
+  ): Promise<Buffer> {
+    const contentLength = Number(response.headers.get('content-length') || 0);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      throw new Error('Tệp bản thể hiện vượt quá giới hạn 10MB.');
+    }
+    if (!response.body) {
+      const arr = await response.arrayBuffer();
+      if (arr.byteLength > maxBytes) {
+        throw new Error('Tệp bản thể hiện vượt quá giới hạn 10MB.');
+      }
+      return Buffer.from(arr);
+    }
+    const reader = response.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error('Tệp bản thể hiện vượt quá giới hạn 10MB.');
+        }
+        chunks.push(Buffer.from(value));
+      }
+    }
+    return Buffer.concat(chunks);
+  }
+
+  function sanitizeFetchedInvoiceHtml(rawHtml: string, baseUrl: string): string {
+    let baseTag = '';
+    try {
+      const safeOrigin = new URL(baseUrl).origin;
+      baseTag = `<base href="${safeOrigin.replace(/"/g, '&quot;')}/">`;
+    } catch {
+      baseTag = '';
+    }
+    let clean = rawHtml
+      .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+      .replace(/<noscript\b[\s\S]*?<\/noscript>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/(href|src)\s*=\s*(["'])\s*javascript:[\s\S]*?\2/gi, '$1=$2#$2');
+
+    if (baseTag && !/<base\b/i.test(clean)) {
+      if (/<head\b[^>]*>/i.test(clean)) {
+        clean = clean.replace(/<head\b([^>]*)>/i, `<head$1>${baseTag}`);
+      } else {
+        clean = `${baseTag}${clean}`;
+      }
+    }
+    return clean;
+  }
+
+  function looksLikeRenderedInvoiceHtml(html: string): boolean {
+    const lower = html.toLowerCase();
+    if (
+      lower.includes('g-recaptcha') ||
+      lower.includes('recaptcha') ||
+      lower.includes('hcaptcha') ||
+      lower.includes('captcha') ||
+      lower.includes('nhập mã xác thực') ||
+      lower.includes('nhập mã bảo vệ') ||
+      lower.includes('nhập mã kiểm tra')
+    ) {
+      return false;
+    }
+    const plain = html
+      .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+    if (plain.length < 350) return false;
+
+    const hasTitle = plain.includes('hóa đơn') || plain.includes('hoá đơn');
+    if (!hasTitle) return false;
+
+    let cueCount = 0;
+    if (plain.includes('ký hiệu') || plain.includes('mẫu số')) cueCount += 1;
+    if (plain.includes('mã số thuế') || plain.includes('mst:')) cueCount += 1;
+    if (plain.includes('tổng tiền') || plain.includes('cộng tiền')) cueCount += 1;
+    if (plain.includes('đơn vị bán') || plain.includes('người bán')) cueCount += 1;
+    return cueCount >= 3;
   }
 
   function parseRetryAfterMs(res: globalThis.Response, fallbackMs: number): number {
@@ -1316,6 +1669,12 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
           if (Array.isArray(detail.ttkhac) && detail.ttkhac.length > 0) {
             row.ttkhac = detail.ttkhac;
           }
+          if (typeof detail.msttcgp === 'string' && detail.msttcgp.trim()) {
+            row.msttcgp = detail.msttcgp;
+          }
+          if (typeof detail.nbwebsite === 'string' && detail.nbwebsite.trim()) {
+            row.nbwebsite = detail.nbwebsite;
+          }
         }
       };
 
@@ -1393,6 +1752,280 @@ export async function startServer(options: StartServerOptions = {}): Promise<{
     } catch {
       res.status(503).json({
         error: 'Không thể tải chi tiết hóa đơn từ Cổng Tổng cục Thuế lúc này.',
+      });
+    }
+  });
+
+  // SSRF-hardened proxy attempting to download original e-invoice representation (PDF/ZIP/HTML) from provider portal
+  app.post('/api/provider/fetch-representation', requireFirebaseAuth, async (req, res) => {
+    const rawInvoiceId = typeof req.body?.invoiceId === 'string' ? req.body.invoiceId.trim() : '';
+    const safeInvoiceId = /^[a-zA-Z0-9_-]{1,128}$/.test(rawInvoiceId) ? rawInvoiceId : '';
+    const rawLookupUrl = typeof req.body?.lookupUrl === 'string' ? req.body.lookupUrl.trim() : '';
+    const secretCode =
+      typeof req.body?.secretCode === 'string' ? req.body.secretCode.trim().slice(0, 128) : '';
+    const providerTaxCode =
+      typeof req.body?.providerTaxCode === 'string'
+        ? req.body.providerTaxCode.replace(/[^0-9-]/g, '').slice(0, 20)
+        : '';
+    const rawProviderName =
+      typeof req.body?.providerName === 'string'
+        ? req.body.providerName.trim().slice(0, 150)
+        : '';
+    const sellerTaxCode =
+      typeof req.body?.sellerTaxCode === 'string'
+        ? req.body.sellerTaxCode.replace(/[^0-9-]/g, '').slice(0, 20)
+        : '';
+    const invoiceNumber =
+      typeof req.body?.invoiceNumber === 'string'
+        ? req.body.invoiceNumber.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 30)
+        : 'HoaDon';
+    const serialNumber =
+      typeof req.body?.serialNumber === 'string'
+        ? req.body.serialNumber.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 30)
+        : '';
+
+    if (rawLookupUrl.length > 500) {
+      res.status(400).json({ error: 'Đường dẫn tra cứu vượt quá 500 ký tự.' });
+      return;
+    }
+
+    if (rawLookupUrl) {
+      try {
+        await assertSafePublicUrl(rawLookupUrl);
+      } catch (err) {
+        if (err instanceof UnsafeProviderUrlError) {
+          res.status(400).json({ error: err.message });
+          return;
+        }
+        // DNS transient failure continues below to portal_required fallback
+      }
+    }
+
+    const cleanLookupUrl = normalizeWebHttpUrl(rawLookupUrl);
+    const known =
+      findProviderByTaxCode(providerTaxCode) ||
+      findProviderByUrlOrText(cleanLookupUrl) ||
+      findProviderByUrlOrText(rawProviderName);
+
+    const resolvedProviderName = rawProviderName || known?.name || 'Nhà cung cấp HĐĐT';
+    const portalUrl = buildPrefilledProviderLookupUrl({
+      providerTaxCode,
+      providerName: resolvedProviderName,
+      providerLookupUrl: cleanLookupUrl,
+      providerSecretCode: secretCode,
+    });
+
+    if (!cleanLookupUrl && !portalUrl && !secretCode) {
+      res.status(400).json({
+        error: 'Hóa đơn chưa có thông tin nhà cung cấp, link tra cứu hoặc mã bí mật.',
+      });
+      return;
+    }
+
+    const safeFileBase = [serialNumber, invoiceNumber].filter(Boolean).join('_') || 'HoaDon';
+    const candidateUrls: Array<{ url: string; strictBinary: boolean }> = [];
+
+    const isMisa =
+      known?.taxCode === '0101243150' ||
+      cleanLookupUrl.toLowerCase().includes('meinvoice.vn') ||
+      resolvedProviderName.toLowerCase().includes('meinvoice') ||
+      resolvedProviderName.toLowerCase().includes('misa');
+
+    if (isMisa && /^[A-Za-z0-9._-]{3,128}$/.test(secretCode)) {
+      let misaOrigin = 'https://www.meinvoice.vn';
+      try {
+        if (cleanLookupUrl) {
+          const parsedMisa = new URL(cleanLookupUrl);
+          if (
+            parsedMisa.hostname.toLowerCase() === 'meinvoice.vn' ||
+            parsedMisa.hostname.toLowerCase().endsWith('.meinvoice.vn')
+          ) {
+            misaOrigin = parsedMisa.origin;
+          }
+        }
+      } catch {
+        // Use default origin
+      }
+      candidateUrls.push({
+        url: `${misaOrigin}/tra-cuu/DownloadHandler.ashx?Type=pdf&Code=${encodeURIComponent(secretCode)}`,
+        strictBinary: true,
+      });
+    }
+
+    if (portalUrl) {
+      candidateUrls.push({ url: portalUrl, strictBinary: false });
+    }
+    if (cleanLookupUrl && cleanLookupUrl !== portalUrl) {
+      candidateUrls.push({ url: cleanLookupUrl, strictBinary: false });
+    }
+
+    const inspectBinaryBuffer = (
+      buf: Buffer,
+      contentTypeHeader: string
+    ): { mimeType: string; ext: string } | null => {
+      if (buf.length >= 5 && buf.subarray(0, 5).toString('latin1') === '%PDF-') {
+        return { mimeType: 'application/pdf', ext: 'pdf' };
+      }
+      if (
+        buf.length >= 4 &&
+        buf[0] === 0x50 &&
+        buf[1] === 0x4b &&
+        buf[2] === 0x03 &&
+        buf[3] === 0x04 &&
+        (contentTypeHeader.includes('zip') || contentTypeHeader.includes('octet-stream'))
+      ) {
+        return { mimeType: 'application/zip', ext: 'zip' };
+      }
+      return null;
+    };
+
+    try {
+      for (const candidate of candidateUrls) {
+        try {
+          const { response, finalUrl } = await safeFetchWithRedirects(candidate.url, 12000);
+          if (!response.ok) continue;
+
+          const contentType = (response.headers.get('content-type') || '').toLowerCase();
+          const buf = await readBoundedResponseBuffer(response, 10 * 1024 * 1024);
+
+          const detectedBinary = inspectBinaryBuffer(buf, contentType);
+          if (detectedBinary) {
+            const archivedRelPath =
+              isDesktopMode && localDb && safeInvoiceId && (detectedBinary.ext === 'pdf' || detectedBinary.ext === 'zip')
+                ? localDb.saveProviderArtifactForInvoice(safeInvoiceId, detectedBinary.ext, buf)
+                : null;
+            res.json({
+              status: 'file',
+              fileName: `BanTheHien_${safeFileBase}.${detectedBinary.ext}`,
+              mimeType: detectedBinary.mimeType,
+              base64: buf.toString('base64'),
+              providerName: resolvedProviderName,
+              portalUrl: portalUrl || finalUrl,
+              archivedRelPath,
+            });
+            return;
+          }
+
+          if (candidate.strictBinary) {
+            continue;
+          }
+
+          if (
+            contentType.includes('text/html') ||
+            contentType.includes('application/xhtml') ||
+            buf.subarray(0, 200).toString('utf8').trim().startsWith('<')
+          ) {
+            const html = buf.subarray(0, 2 * 1024 * 1024).toString('utf8');
+
+            // 1) Embedded data URI PDF inside viewer HTML
+            const embeddedPdfMatch = html.match(
+              /data:application\/pdf;base64,([A-Za-z0-9+/=]{100,})/i
+            );
+            if (embeddedPdfMatch?.[1]) {
+              const decodedPdf = Buffer.from(embeddedPdfMatch[1], 'base64');
+              if (decodedPdf.subarray(0, 5).toString('latin1') === '%PDF-') {
+                const archivedRelPath =
+                  isDesktopMode && localDb && safeInvoiceId
+                    ? localDb.saveProviderArtifactForInvoice(safeInvoiceId, 'pdf', decodedPdf)
+                    : null;
+                res.json({
+                  status: 'file',
+                  fileName: `BanTheHien_${safeFileBase}.pdf`,
+                  mimeType: 'application/pdf',
+                  base64: decodedPdf.toString('base64'),
+                  providerName: resolvedProviderName,
+                  portalUrl: portalUrl || finalUrl,
+                  archivedRelPath,
+                });
+                return;
+              }
+            }
+
+            // 2) Direct PDF handler link / iframe inside non-captcha page
+            const directPdfLinkMatch = html.match(
+              /["']((?:https?:\/\/|\/)[^"'\s<>]*(?:DownloadHandler\.ashx|DownloadPDF|ExportPDF|\.pdf)(?:\?[^"'\s<>]*)?)["']/i
+            );
+            if (directPdfLinkMatch?.[1]) {
+              try {
+                const subUrl = new URL(directPdfLinkMatch[1], finalUrl).toString();
+                const { response: subRes } = await safeFetchWithRedirects(subUrl, 10000);
+                if (subRes.ok) {
+                  const subBuf = await readBoundedResponseBuffer(subRes, 10 * 1024 * 1024);
+                  const subType = (subRes.headers.get('content-type') || '').toLowerCase();
+                  const subBin = inspectBinaryBuffer(subBuf, subType);
+                  if (subBin) {
+                    const archivedRelPath =
+                      isDesktopMode && localDb && safeInvoiceId && (subBin.ext === 'pdf' || subBin.ext === 'zip')
+                        ? localDb.saveProviderArtifactForInvoice(safeInvoiceId, subBin.ext, subBuf)
+                        : null;
+                    res.json({
+                      status: 'file',
+                      fileName: `BanTheHien_${safeFileBase}.${subBin.ext}`,
+                      mimeType: subBin.mimeType,
+                      base64: subBuf.toString('base64'),
+                      providerName: resolvedProviderName,
+                      portalUrl: portalUrl || finalUrl,
+                      archivedRelPath,
+                    });
+                    return;
+                  }
+                }
+              } catch (subErr) {
+                if (subErr instanceof UnsafeProviderUrlError) {
+                  throw subErr;
+                }
+              }
+            }
+
+            // 3) Actual rendered e-invoice HTML (not captcha/login/SPA shell)
+            if (looksLikeRenderedInvoiceHtml(html)) {
+              const sanitizedHtml = sanitizeFetchedInvoiceHtml(html, finalUrl);
+              const archivedRelPath =
+                isDesktopMode && localDb && safeInvoiceId
+                  ? localDb.saveProviderArtifactForInvoice(safeInvoiceId, 'html', sanitizedHtml)
+                  : null;
+              res.json({
+                status: 'html_viewer',
+                fileName: `BanTheHien_NCC_${safeFileBase}.html`,
+                html: sanitizedHtml,
+                providerName: resolvedProviderName,
+                portalUrl: portalUrl || finalUrl,
+                archivedRelPath,
+              });
+              return;
+            }
+          }
+        } catch (err) {
+          if (err instanceof UnsafeProviderUrlError) {
+            res.status(400).json({ error: err.message });
+            return;
+          }
+          // Network/timeout on one candidate falls through to next / portal_required
+        }
+      }
+
+      res.json({
+        status: 'portal_required',
+        portalUrl: portalUrl || cleanLookupUrl,
+        providerName: resolvedProviderName,
+        secretCode,
+        sellerTaxCode,
+        message:
+          'Cổng tra cứu của nhà cung cấp yêu cầu xác nhận Captcha hoặc nhập mã trực tiếp trên trình duyệt. Hãy mở cổng tra cứu bên dưới và dán Mã bí mật.',
+      });
+    } catch (err) {
+      if (err instanceof UnsafeProviderUrlError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      res.json({
+        status: 'portal_required',
+        portalUrl: portalUrl || cleanLookupUrl,
+        providerName: resolvedProviderName,
+        secretCode,
+        sellerTaxCode,
+        message:
+          'Chưa thể tải tệp tự động từ cổng nhà cung cấp lúc này. Bạn có thể mở cổng tra cứu trực tiếp bên dưới.',
       });
     }
   });
